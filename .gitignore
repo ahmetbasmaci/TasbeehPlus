@@ -1,0 +1,34 @@
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Personal user database, voice profile & logs (never commit personal data)
+data/
+
+# Large AI models, ONNX weights, Sherpa-ONNX & CUDA runtime DLLs
+models/
+
+# Training datasets, personal raw voice recordings, checkpoints & Python venv
+training/.venv/
+training/__pycache__/
+training/raw_audio/
+training/segments/
+training/external_data/
+training/checkpoints/
+training/feedback/
+training/eval_report.json
+*.pyc
+
+# Frontend & Rust / Tauri build artifacts
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

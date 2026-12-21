@@ -1,0 +1,57 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type {
+  AppSettings,
+  AudioDeviceInfo,
+  DashboardSnapshot,
+  PipelineStatus,
+} from '../types/models';
+
+export const tauriBridge = {
+  getDashboardSnapshot: () => invoke<DashboardSnapshot>('get_dashboard_snapshot'),
+  getPipelineStatus: () => invoke<PipelineStatus>('get_pipeline_status'),
+  getSettings: () => invoke<AppSettings>('get_settings'),
+  saveSettings: (settings: AppSettings) => invoke<PipelineStatus>('save_settings', { settings }),
+  listMicrophones: () => invoke<AudioDeviceInfo[]>('list_microphones'),
+  startListening: () => invoke<PipelineStatus>('start_listening'),
+  pauseListening: () => invoke<PipelineStatus>('pause_listening'),
+  resumeListening: () => invoke<PipelineStatus>('resume_listening'),
+  stopListening: () => invoke<PipelineStatus>('stop_listening'),
+  incrementDhikrManual: (dhikrId: number) =>
+    invoke<DashboardSnapshot>('increment_dhikr_manual', { dhikrId }),
+  createWirdGoal: (phrase: string, dailyTarget: number, targetDays: number, celebrationEnabled: boolean) =>
+    invoke<DashboardSnapshot>('create_wird_goal', {
+      phrase,
+      dailyTarget,
+      targetDays,
+      celebrationEnabled,
+    }),
+  deleteWirdGoal: (goalId: number) =>
+    invoke<DashboardSnapshot>('delete_wird_goal', { goalId }),
+  enrollVoiceProfile: (durationSecs: number) =>
+    invoke<PipelineStatus>('enroll_voice_profile', { durationSecs }),
+  clearVoiceProfile: () => invoke<PipelineStatus>('clear_voice_profile'),
+  getNextReminder: () => invoke<import('../types/models').ReminderPayload | null>('get_next_reminder'),
+  getStatsReport: (period: string, startDate?: string | null, endDate?: string | null) =>
+    invoke<import('../types/models').StatsReport>('get_stats_report', {
+      period,
+      startDate: startDate ?? null,
+      endDate: endDate ?? null,
+    }),
+  previewReminderOverlay: () => invoke<void>('preview_reminder_overlay'),
+  previewCelebrationOverlay: () => invoke<void>('preview_celebration_overlay'),
+  hideOverlay: () => invoke<void>('hide_overlay'),
+  reportFalsePositive: (clipId: number) =>
+    invoke<import('../types/models').FeedbackReportResult>('report_false_positive', { clipId }),
+  reportMissedDhikr: (clipId: number, dhikrId: number) =>
+    invoke<import('../types/models').FeedbackReportResult>('report_missed_dhikr', {
+      clipId,
+      dhikrId,
+    }),
+  enrollDhikrPrototype: (dhikrId: number, durationSecs: number) =>
+    invoke<DashboardSnapshot>('enroll_dhikr_prototype', { dhikrId, durationSecs }),
+  clearDhikrPrototype: (dhikrId: number) =>
+    invoke<DashboardSnapshot>('clear_dhikr_prototype', { dhikrId }),
+  onEvent: <T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> =>
+    listen<T>(eventName, (e) => handler(e.payload)),
+};

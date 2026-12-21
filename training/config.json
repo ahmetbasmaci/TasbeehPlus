@@ -1,0 +1,249 @@
+{
+  "paths": {
+    "raw_audio_dir": "training/raw_audio",
+    "external_data_dir": "training/external_data",
+    "segments_dir": "training/segments",
+    "checkpoints_dir": "training/checkpoints",
+    "models_root": "models",
+    "vad_model_path": "models/vad/silero_vad.onnx",
+    "speaker_model_path": "models/speaker/speaker_campp.onnx",
+    "whisper_output_dir": "models/whisper"
+  },
+  "model_downloads": {
+    "silero_vad_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+    "speaker_campp_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+    "sherpa_whisper_export_script_url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/master/scripts/whisper/export-onnx.py"
+  },
+  "audio": {
+    "sample_rate": 16000,
+    "channels": 1,
+    "vad_threshold": 0.35,
+    "min_speech_duration_ms": 300,
+    "min_silence_duration_ms": 350,
+    "speech_pad_ms": 180,
+    "max_segment_duration_sec": 12.0
+  },
+  "dataset": {
+    "language": "ar",
+    "augmentation_copies_per_segment": 4,
+    "speed_factors": [
+      0.9,
+      0.97,
+      1.04,
+      1.12
+    ],
+    "gain_db_range": [
+      -8.0,
+      3.0
+    ],
+    "noise_snr_db_range": [
+      12.0,
+      26.0
+    ],
+    "known_file_labels": {
+      "سبحان الله": {
+        "canonical_text": "سبحان الله",
+        "dhikr_key": "subhanallah"
+      },
+      "الحمد لله": {
+        "canonical_text": "الحمد لله",
+        "dhikr_key": "alhamdulillah"
+      },
+      "الله اكبر": {
+        "canonical_text": "الله أكبر",
+        "dhikr_key": "allahuakbar"
+      },
+      "صلاة عالنبي": {
+        "canonical_text": "اللهم صل على سيدنا محمد",
+        "dhikr_key": "salat_ala_nabi",
+        "use_base_whisper_alignment": true
+      },
+      "استغفر الله": {
+        "canonical_text": "أستغفر الله",
+        "dhikr_key": "astaghfirullah"
+      },
+      "لا إله إلا الله": {
+        "canonical_text": "لا إله إلا الله",
+        "dhikr_key": "la_ilaha_illa_allah"
+      }
+    }
+  },
+  "external_data": {
+    "datasets_server_base_url": "https://datasets-server.huggingface.co",
+    "min_duration_sec": 0.7,
+    "max_duration_sec": 11.0,
+    "download_workers": 8,
+    "general_arabic_sources": [
+      {
+        "name": "masc",
+        "dataset": "MohamedRashad/MASC-Arabic",
+        "config": "default",
+        "split": "train",
+        "text_column": "text",
+        "target_count": 500,
+        "page_offsets": [
+          0,
+          400,
+          1200,
+          2600,
+          4800,
+          7500,
+          10500
+        ]
+      },
+      {
+        "name": "sada22",
+        "dataset": "MohamedRashad/SADA22",
+        "config": "default",
+        "split": "train",
+        "text_column": "cleaned_text",
+        "target_count": 450,
+        "page_offsets": [
+          0,
+          350,
+          1000,
+          2200,
+          4000,
+          6200
+        ]
+      },
+      {
+        "name": "cv18",
+        "dataset": "MohamedRashad/common-voice-18-arabic",
+        "config": "default",
+        "split": "train",
+        "text_column": "sentence",
+        "target_count": 350,
+        "page_offsets": [
+          0,
+          250,
+          700,
+          1400,
+          2400
+        ]
+      }
+    ],
+    "dhikr_mining_sources": [],
+    "dhikr_mining_queries": [
+      {
+        "dhikr_key": "astaghfirullah",
+        "query": "استغفر الله",
+        "max_per_source": 35
+      },
+      {
+        "dhikr_key": "la_ilaha_illa_allah",
+        "query": "لا اله الا الله",
+        "max_per_source": 35
+      },
+      {
+        "dhikr_key": "subhanallah",
+        "query": "سبحان الله",
+        "max_per_source": 25
+      },
+      {
+        "dhikr_key": "alhamdulillah",
+        "query": "الحمد لله",
+        "max_per_source": 25
+      },
+      {
+        "dhikr_key": "allahuakbar",
+        "query": "الله اكبر",
+        "max_per_source": 25
+      },
+      {
+        "dhikr_key": "salat_ala_nabi",
+        "query": "صلى الله عليه وسلم",
+        "max_per_source": 25
+      },
+      {
+        "dhikr_key": "hawqala",
+        "query": "لا حول ولا قوة الا بالله",
+        "max_per_source": 20
+      }
+    ],
+    "tts_voices": [
+      "ar-SY-LaithNeural",
+      "ar-SY-AmanyNeural",
+      "ar-LB-RamiNeural",
+      "ar-LB-LaylaNeural",
+      "ar-JO-TaimNeural",
+      "ar-JO-SanaNeural",
+      "ar-SA-HamedNeural",
+      "ar-SA-ZariyahNeural",
+      "ar-EG-ShakirNeural",
+      "ar-EG-SalmaNeural",
+      "ar-AE-HamdanNeural",
+      "ar-IQ-BasselNeural",
+      "ar-KW-FahedNeural",
+      "ar-QA-MoazNeural"
+    ],
+    "tts_val_voices": [
+      "ar-YE-SalehNeural",
+      "ar-OM-AbdullahNeural"
+    ],
+    "tts_rates": [
+      "-10%",
+      "+0%",
+      "+14%",
+      "+26%"
+    ],
+    "tts_dhikr_phrases": {
+      "astaghfirullah": [
+        "أستغفر الله",
+        "أستغفر الله، أستغفر الله",
+        "أستغفر الله، أستغفر الله، أستغفر الله",
+        "أستغفر الله العظيم",
+        "أستغفر الله وأتوب إليه",
+        "أستغفر الله العظيم وأتوب إليه"
+      ],
+      "la_ilaha_illa_allah": [
+        "لا إله إلا الله",
+        "لا إله إلا الله، لا إله إلا الله",
+        "لا إله إلا الله وحده لا شريك له",
+        "لا إله إلا الله محمد رسول الله",
+        "لا إله إلا الله وحده لا شريك له، له الملك وله الحمد وهو على كل شيء قدير"
+      ],
+      "subhanallah": [
+        "سبحان الله",
+        "سبحان الله، سبحان الله",
+        "سبحان الله وبحمده",
+        "سبحان الله العظيم",
+        "سبحان الله وبحمده، سبحان الله العظيم"
+      ],
+      "alhamdulillah": [
+        "الحمد لله",
+        "الحمد لله، الحمد لله",
+        "الحمد لله رب العالمين"
+      ],
+      "allahuakbar": [
+        "الله أكبر",
+        "الله أكبر، الله أكبر",
+        "الله أكبر، الله أكبر، الله أكبر"
+      ],
+      "salat_ala_nabi": [
+        "اللهم صل على سيدنا محمد",
+        "اللهم صل وسلم على نبينا محمد",
+        "اللهم صل على محمد وعلى آله وصحبه وسلم",
+        "صلى الله عليه وسلم",
+        "صلى الله على سيدنا محمد"
+      ],
+      "hawqala": [
+        "لا حول ولا قوة إلا بالله",
+        "لا حول ولا قوة إلا بالله العلي العظيم"
+      ]
+    }
+  },
+  "training": {
+    "base_model": "base",
+    "output_model_name": "tasbeeh-whisper-base",
+    "epochs": 4,
+    "batch_size": 4,
+    "gradient_accumulation_steps": 4,
+    "learning_rate": 8e-06,
+    "weight_decay": 0.01,
+    "warmup_steps": 30,
+    "freeze_encoder_layers": 4,
+    "seed": 42,
+    "quantize_int8": true
+  }
+}
