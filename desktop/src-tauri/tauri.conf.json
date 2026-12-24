@@ -35,6 +35,21 @@
         "skipTaskbar": true,
         "resizable": false,
         "focus": false
+      },
+      {
+        "label": "hud",
+        "title": "عداد تسبيح بلس المباشر",
+        "url": "/hud",
+        "width": 324,
+        "height": 260,
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "focus": false
       }
     ],
     "security": {

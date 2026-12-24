@@ -15,35 +15,33 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter};
 
-use crate::ai::dhikr_classifier::ClassificationResult;
-use crate::ai::engine::{
-    build_silero_vad, compute_rms, cosine_similarity, l2_normalize_in_place, AiEngine,
-};
+use crate::ai::engine::{build_vad, compute_rms, l2_normalize_in_place, AiEngine};
+use crate::ai::fastconformer::FastConformerResult;
 use crate::config::AppPaths;
-use crate::domain::matcher::{is_pure_casual_filler_transcript, match_dhikrs};
+use crate::domain::matcher::{is_pure_casual_filler_transcript, match_dhikrs, normalize_arabic};
 use crate::domain::{
-    AppSettings, AudioDeviceInfo, DashboardSnapshot, DhikrHit, DhikrItem, DhikrPrototype,
-    FeedbackReportResult, PipelineStatus, RecognitionEvent, UserVoiceProfile,
+    AppSettings, AudioDeviceInfo, DashboardSnapshot, DhikrHit, DhikrItem, FeedbackReportResult,
+    PipelineStatus, RecognitionEvent, UserVoiceProfile,
 };
 use crate::storage::db::Database;
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
-const VAD_WINDOW_SAMPLES: usize = 512;
 const PARTIAL_TRIGGER_SAMPLES: usize = 21_600; // 1.35s active speech -> instant live tick
-const PARTIAL_STEP_SAMPLES: usize = 19_200; // every +1.20s during uninterrupted speech
-const SPEAKER_ROLLING_SAMPLES: usize = 41_600; // 2.6s rolling window
+const PARTIAL_STEP_SAMPLES: usize = 18_400; // every +1.15s during uninterrupted rapid tasbeeh
+const CONTINUOUS_SLICE_MAX_SAMPLES: usize = 96_000; // 6.0s -> commit breath-valley slice so unlimited continuous tasbeeh never drops counts
+const CONTINUOUS_VALLEY_START: usize = 67_200; // 4.2s
+const CONTINUOUS_VALLEY_END: usize = 92_800; // 5.8s
+const MAX_PARTIAL_WINDOW_SAMPLES: usize = 96_000; // 6.0s cap aligned with valley slicer
+const PRO_TURBO_MAX_SAMPLES: usize = 144_000; // 9.0s cap for Level-2 Whisper Large-v3-Turbo verifier
+const SPEAKER_ROLLING_SAMPLES: usize = 44_800; // 2.8s rolling window for short-utterance SV stability
+const STICKY_SPEAKER_LOCK_SECS: u64 = 12;
 const MAX_RECENT_CLIPS: usize = 15;
 
-// Calibrated Closed-Set Acoustic Classifier thresholds (validated at 0.0 FP/hr on 283 unseen everyday Arabic clips)
-const CLASSIFIER_HIGH_CONF: f32 = 0.68;
-const CLASSIFIER_CONSENSUS_CONF: f32 = 0.42;
-const CLASSIFIER_FAST_REJECT_NOT_DHIKR: f32 = 0.72;
-const CLASSIFIER_FAST_REJECT_TOP_MAX: f32 = 0.35;
-
-// Few-Shot Voice Prototype thresholds (cosine similarity on 4096-dim Whisper encoder cross-KV embeddings)
-const PROTOTYPE_HIGH_SIM: f32 = 0.82;
-const PROTOTYPE_CONSENSUS_SIM: f32 = 0.68;
-const PROTOTYPE_VETO_BELOW: f32 = 0.56;
+// Calibrated acoustic guard thresholds (Level-1 Beam Search + Low-Conf Whisper Rescue)
+const MIN_ASR_DIRECT_CONFIDENCE: f32 = 0.45;
+const MIN_ASR_RESCUE_CONFIDENCE: f32 = 0.26;
+const CTC_RESCUE_MIN_LLR: f32 = -0.36;
+const CTC_RESCUE_MIN_MARGIN: f32 = 0.22;
 
 static NEXT_CLIP_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -66,12 +64,9 @@ enum InferenceJob {
     },
     EnrollAudio {
         samples: Vec<f32>,
+        append_condition: bool,
+        existing: Option<UserVoiceProfile>,
         reply: Sender<Result<UserVoiceProfile>>,
-    },
-    EnrollDhikrPrototype {
-        dhikr_id: i64,
-        samples: Vec<f32>,
-        reply: Sender<Result<DhikrPrototype>>,
     },
     Shutdown,
 }
@@ -86,7 +81,6 @@ unsafe impl Send for CaptureState {}
 struct SharedRuntime {
     settings: AppSettings,
     active_dhikrs: Vec<DhikrItem>,
-    dhikr_prototypes: HashMap<i64, DhikrPrototype>,
     voice_profile: Option<UserVoiceProfile>,
     status: PipelineStatus,
     enrollment_buffer: Vec<f32>,
@@ -111,7 +105,6 @@ impl AudioPipeline {
     pub fn new(paths: AppPaths, db: Database, app: AppHandle) -> Result<Arc<Self>> {
         let settings = db.get_settings().unwrap_or_default();
         let active_dhikrs = db.get_active_wird_dhikrs().unwrap_or_default();
-        let dhikr_prototypes = db.get_all_dhikr_prototypes().unwrap_or_default();
         let voice_profile = db.get_voice_profile().unwrap_or(None);
 
         let initial_status = PipelineStatus {
@@ -120,22 +113,21 @@ impl AudioPipeline {
             models_ready: false,
             has_voice_profile: voice_profile.is_some(),
             active_engine: settings.engine_mode.clone(),
-            execution_provider: "cuda".to_string(),
+            execution_provider: "cpu".to_string(),
             last_latency_ms: 0,
-            status_message: "جاري تهيئة محرك الذكاء الاصطناعي...".to_string(),
+            status_message: "جاري تهيئة المحرك العالمي...".to_string(),
         };
 
         let shared = Arc::new(Mutex::new(SharedRuntime {
             settings: settings.clone(),
             active_dhikrs,
-            dhikr_prototypes,
             voice_profile,
             status: initial_status,
             enrollment_buffer: Vec::new(),
             recent_clips: VecDeque::with_capacity(MAX_RECENT_CLIPS),
         }));
 
-        let (job_tx, job_rx) = bounded::<InferenceJob>(12);
+        let (job_tx, job_rx) = bounded::<InferenceJob>(24);
 
         let worker_paths = paths.clone();
         let worker_db = db.clone();
@@ -199,6 +191,10 @@ impl AudioPipeline {
         }
     }
 
+    pub fn set_hud_settings(&self, hud: crate::domain::HudSettings) {
+        self.shared.lock().settings.hud = hud;
+    }
+
     pub fn apply_settings(&self, next: AppSettings) -> Result<PipelineStatus> {
         let prev = self.shared.lock().settings.clone();
         let engine_changed = prev.engine_mode != next.engine_mode;
@@ -215,7 +211,7 @@ impl AudioPipeline {
                 settings: next.clone(),
                 reply: tx,
             });
-            match rx.recv_timeout(Duration::from_secs(30)) {
+            match rx.recv_timeout(Duration::from_secs(60)) {
                 Ok(Ok((engine_name, provider))) => {
                     let mut guard = self.shared.lock();
                     guard.status.active_engine = engine_name;
@@ -271,7 +267,7 @@ impl AudioPipeline {
         let sample_format = supported.sample_format();
         let stream_config: StreamConfig = supported.into();
 
-        let mut vad = build_silero_vad(&self.paths, &settings)?;
+        let mut vad = build_vad(&self.paths, &settings)?;
         let vad_paths = self.paths.clone();
         let shared = Arc::clone(&self.shared);
         let is_paused = Arc::clone(&self.is_paused);
@@ -282,6 +278,7 @@ impl AudioPipeline {
 
         let mut vad_remainder: Vec<f32> = Vec::with_capacity(2048);
         let mut active_speech_buf: Vec<f32> = Vec::with_capacity(TARGET_SAMPLE_RATE as usize * 8);
+        let mut continuous_sliced_samples: usize = 0;
         let mut next_partial_at: usize = PARTIAL_TRIGGER_SAMPLES;
         let mut last_level_emit = Instant::now();
 
@@ -308,23 +305,44 @@ impl AudioPipeline {
 
             if vad_reset.swap(false, Ordering::SeqCst) {
                 let cur_settings = shared.lock().settings.clone();
-                if let Ok(new_vad) = build_silero_vad(&vad_paths, &cur_settings) {
+                if let Ok(new_vad) = build_vad(&vad_paths, &cur_settings) {
                     vad = new_vad;
                     vad_remainder.clear();
                     active_speech_buf.clear();
+                    continuous_sliced_samples = 0;
                     next_partial_at = PARTIAL_TRIGGER_SAMPLES;
                 }
             }
 
+            let vad_win = vad.window_size();
             vad_remainder.extend_from_slice(chunk_16k);
-            while vad_remainder.len() >= VAD_WINDOW_SAMPLES {
-                let frame: Vec<f32> = vad_remainder.drain(..VAD_WINDOW_SAMPLES).collect();
+            while vad_remainder.len() >= vad_win {
+                let frame: Vec<f32> = vad_remainder.drain(..vad_win).collect();
                 vad.accept_waveform(&frame);
 
                 if vad.is_speech() {
                     active_speech_buf.extend_from_slice(&frame);
-                    // Live streaming burst trigger for uninterrupted rapid tasbeeh!
-                    if active_speech_buf.len() >= next_partial_at {
+
+                    // Continuous-Tasbeeh Breath-Valley Slicer:
+                    // When reciting continuously without pausing (>6s), commit a clean finalized slice
+                    // at the lowest-energy micro-pause between 4.2s..5.8s so counts NEVER saturate!
+                    if active_speech_buf.len() >= CONTINUOUS_SLICE_MAX_SAMPLES {
+                        let valley = find_energy_valley(
+                            &active_speech_buf,
+                            CONTINUOUS_VALLEY_START,
+                            CONTINUOUS_VALLEY_END.min(active_speech_buf.len()),
+                        );
+                        let finalized_chunk: Vec<f32> = active_speech_buf.drain(..valley).collect();
+                        continuous_sliced_samples = continuous_sliced_samples.saturating_add(valley);
+                        next_partial_at = PARTIAL_TRIGGER_SAMPLES;
+                        if finalized_chunk.len() >= (TARGET_SAMPLE_RATE as usize / 4) {
+                            let _ = job_tx.try_send(InferenceJob::Segment {
+                                samples: finalized_chunk,
+                                is_partial: false,
+                            });
+                        }
+                    } else if active_speech_buf.len() >= next_partial_at {
+                        // Live streaming burst trigger for instant real-time ticks
                         let snapshot = active_speech_buf.clone();
                         let _ = job_tx.try_send(InferenceJob::Segment {
                             samples: snapshot,
@@ -337,11 +355,21 @@ impl AudioPipeline {
                 while !vad.is_empty() {
                     let seg = vad.front();
                     vad.pop();
+                    let tail_samples = if continuous_sliced_samples > 0 {
+                        if seg.samples.len() > continuous_sliced_samples {
+                            seg.samples[continuous_sliced_samples..].to_vec()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        seg.samples
+                    };
                     active_speech_buf.clear();
+                    continuous_sliced_samples = 0;
                     next_partial_at = PARTIAL_TRIGGER_SAMPLES;
-                    if seg.samples.len() >= (TARGET_SAMPLE_RATE as usize / 4) {
+                    if tail_samples.len() >= (TARGET_SAMPLE_RATE as usize / 4) {
                         let _ = job_tx.try_send(InferenceJob::Segment {
-                            samples: seg.samples,
+                            samples: tail_samples,
                             is_partial: false,
                         });
                     }
@@ -454,7 +482,11 @@ impl AudioPipeline {
         st
     }
 
-    pub fn enroll_voice_profile(&self, duration_secs: u64) -> Result<PipelineStatus> {
+    pub fn enroll_voice_profile(
+        &self,
+        duration_secs: u64,
+        append_condition: bool,
+    ) -> Result<PipelineStatus> {
         let was_listening = self.is_listening.load(Ordering::SeqCst);
         let was_paused = self.is_paused.load(Ordering::SeqCst);
 
@@ -481,9 +513,12 @@ impl AudioPipeline {
         }
 
         self.is_enrolling.store(false, Ordering::SeqCst);
-        let captured = {
+        let (captured, existing) = {
             let mut guard = self.shared.lock();
-            std::mem::take(&mut guard.enrollment_buffer)
+            (
+                std::mem::take(&mut guard.enrollment_buffer),
+                guard.voice_profile.clone(),
+            )
         };
 
         if !was_listening {
@@ -496,12 +531,14 @@ impl AudioPipeline {
         self.job_tx
             .send(InferenceJob::EnrollAudio {
                 samples: captured,
+                append_condition,
+                existing,
                 reply: tx,
             })
             .map_err(|_| anyhow!("فشل إرسال الصوت لاستخراج البصمة"))?;
 
         let profile = rx
-            .recv_timeout(Duration::from_secs(20))
+            .recv_timeout(Duration::from_secs(25))
             .map_err(|_| anyhow!("انتهت مهلة معالجة البصمة الصوتية"))??;
 
         self.db.save_voice_profile(&profile)?;
@@ -551,7 +588,6 @@ impl AudioPipeline {
             )
         };
 
-        // Revert all false counts in SQLite immediately
         for hit in &hits {
             let _ = self.db.undo_recent_tasbeeh(hit.dhikr_id, hit.count);
         }
@@ -607,7 +643,6 @@ impl AudioPipeline {
             (clip.samples_16k.clone(), clip.transcript.clone())
         };
 
-        // Record the missed dhikr (+1) so user's count stays accurate
         let settings = self.db.get_settings().unwrap_or_default();
         if let Ok(Some(cel)) = self.db.record_tasbeeh(
             dhikr.id,
@@ -646,78 +681,17 @@ impl AudioPipeline {
         })
     }
 
+    // Legacy IPC compatibility: FastConformer-CTC is natively open-vocabulary for all custom Wirds!
     pub fn enroll_dhikr_prototype(
         &self,
-        dhikr_id: i64,
-        duration_secs: u64,
+        _dhikr_id: i64,
+        _duration_secs: u64,
     ) -> Result<DashboardSnapshot> {
-        let was_listening = self.is_listening.load(Ordering::SeqCst);
-        let was_paused = self.is_paused.load(Ordering::SeqCst);
-
-        if !was_listening {
-            self.start_listening()?;
-        } else if was_paused {
-            self.resume_listening();
-        }
-
-        {
-            let mut guard = self.shared.lock();
-            guard.enrollment_buffer.clear();
-        }
-        self.is_enrolling.store(true, Ordering::SeqCst);
-
-        let total_ms = duration_secs.clamp(5, 16) * 1000;
-        let step_ms = 100u64;
-        let mut elapsed = 0u64;
-        while elapsed < total_ms {
-            thread::sleep(Duration::from_millis(step_ms));
-            elapsed += step_ms;
-            let progress = (elapsed as f64 / total_ms as f64).min(1.0);
-            let _ = self.app.emit(
-                "tasbeeh://dhikr-enroll-progress",
-                serde_json::json!({ "dhikrId": dhikr_id, "progress": progress }),
-            );
-        }
-
-        self.is_enrolling.store(false, Ordering::SeqCst);
-        let captured = {
-            let mut guard = self.shared.lock();
-            std::mem::take(&mut guard.enrollment_buffer)
-        };
-
-        if !was_listening {
-            self.stop_listening();
-        } else if was_paused {
-            self.pause_listening();
-        }
-
-        let (tx, rx) = bounded(1);
-        self.job_tx
-            .send(InferenceJob::EnrollDhikrPrototype {
-                dhikr_id,
-                samples: captured,
-                reply: tx,
-            })
-            .map_err(|_| anyhow!("فشل إرسال الصوت لتدريب بصمة الذكر"))?;
-
-        let proto = rx
-            .recv_timeout(Duration::from_secs(25))
-            .map_err(|_| anyhow!("انتهت مهلة معالجة بصمة الذكر الصوتية"))??;
-
-        self.db.save_dhikr_prototype(&proto)?;
-        {
-            let mut guard = self.shared.lock();
-            guard.dhikr_prototypes.insert(dhikr_id, proto);
-        }
         self.db.get_dashboard_snapshot()
     }
 
     pub fn clear_dhikr_prototype(&self, dhikr_id: i64) -> Result<DashboardSnapshot> {
         self.db.clear_dhikr_prototype(dhikr_id)?;
-        {
-            let mut guard = self.shared.lock();
-            guard.dhikr_prototypes.remove(&dhikr_id);
-        }
         self.db.get_dashboard_snapshot()
     }
 
@@ -736,8 +710,16 @@ fn run_ai_worker(
     let initial_settings = shared.lock().settings.clone();
     let mut engine = match AiEngine::load(&paths, &initial_settings) {
         Ok(eng) => {
+            let expected_dim = eng.speaker_embedding_dim();
             let st = {
                 let mut guard = shared.lock();
+                // If an old 512-d CAM++ voice profile exists while ReDimNet2 (192-d) is active,
+                // mark has_voice_profile=false cleanly so user knows to enroll the new multi-condition print
+                if let Some(vp) = guard.voice_profile.as_ref() {
+                    if vp.embedding.len() != expected_dim {
+                        guard.status.has_voice_profile = false;
+                    }
+                }
                 guard.status.models_ready = true;
                 guard.status.active_engine = eng.active_engine.clone();
                 guard.status.execution_provider = eng.execution_provider.clone();
@@ -760,6 +742,7 @@ fn run_ai_worker(
     };
 
     let mut speaker_rolling: Vec<f32> = Vec::with_capacity(SPEAKER_ROLLING_SAMPLES + 16_000);
+    let mut last_verified_at: Option<Instant> = None;
     let mut burst_counted: HashMap<i64, i64> = HashMap::new();
 
     while let Ok(job) = job_rx.recv() {
@@ -780,25 +763,17 @@ fn run_ai_worker(
                     }
                 }
             }
-            InferenceJob::EnrollAudio { samples, reply } => {
-                let Some(eng) = engine.as_mut() else {
-                    let _ = reply.send(Err(anyhow!("المحرك غير جاهز بعد")));
-                    continue;
-                };
-                let res = compute_enrolled_profile(eng, &samples);
-                let _ = reply.send(res);
-            }
-            InferenceJob::EnrollDhikrPrototype {
-                dhikr_id,
+            InferenceJob::EnrollAudio {
                 samples,
+                append_condition,
+                existing,
                 reply,
             } => {
                 let Some(eng) = engine.as_mut() else {
                     let _ = reply.send(Err(anyhow!("المحرك غير جاهز بعد")));
                     continue;
                 };
-                let cur_settings = shared.lock().settings.clone();
-                let res = compute_dhikr_prototype(eng, &paths, &cur_settings, dhikr_id, &samples);
+                let res = compute_enrolled_profile(eng, &samples, append_condition, existing);
                 let _ = reply.send(res);
             }
             InferenceJob::Segment {
@@ -809,106 +784,206 @@ fn run_ai_worker(
                     continue;
                 };
 
-                let (settings, dhikrs, dhikr_prototypes, voice_profile) = {
+                let (settings, dhikrs, voice_profile) = {
                     let guard = shared.lock();
                     (
                         guard.settings.clone(),
                         guard.active_dhikrs.clone(),
-                        guard.dhikr_prototypes.clone(),
                         guard.voice_profile.clone(),
                     )
                 };
 
-                // 1. Speaker verification (CAM++)
+                // 0. Universal Audio Preprocessing (80Hz High-Pass + Whisper AGC + GTCRN Denoiser)
+                let clean_samples = eng.enhance_audio(&samples, settings.denoiser_enabled);
+
+                // 1. Universal ReDimNet2-B3 Multi-Condition Speaker Verification + Sticky Lock
                 let mut speaker_sim = 1.0f32;
                 let mut speaker_accepted = true;
+                let expected_dim = eng.speaker_embedding_dim();
 
                 if settings.speaker_verification_enabled {
                     if let Some(profile) = voice_profile.as_ref() {
-                        if !profile.embedding.is_empty() {
-                            speaker_rolling.extend_from_slice(&samples);
+                        let protos: Vec<Vec<f32>> = profile
+                            .all_prototypes()
+                            .into_iter()
+                            .filter(|p| p.len() == expected_dim)
+                            .collect();
+
+                        if !protos.is_empty() {
+                            speaker_rolling.extend_from_slice(&clean_samples);
                             if speaker_rolling.len() > SPEAKER_ROLLING_SAMPLES {
                                 let excess = speaker_rolling.len() - SPEAKER_ROLLING_SAMPLES;
                                 speaker_rolling.drain(..excess);
                             }
-                            let window = if samples.len() >= TARGET_SAMPLE_RATE as usize * 2 {
-                                &samples[..]
+                            let sv_window = if clean_samples.len() >= (TARGET_SAMPLE_RATE as usize * 18) / 10 {
+                                &clean_samples[..]
                             } else {
                                 &speaker_rolling[..]
                             };
-                            if let Some(emb) = eng.extract_embedding(window) {
-                                speaker_sim = cosine_similarity(&emb, &profile.embedding);
-                                speaker_accepted = speaker_sim >= settings.speaker_threshold;
+
+                            if let Some(emb) = eng.extract_speaker_embedding(sv_window) {
+                                let (raw_sim, z_score) =
+                                    eng.verify_speaker_prototypes(&emb, &protos);
+                                speaker_sim = raw_sim;
+
+                                let lock_active = last_verified_at.is_some_and(|t| {
+                                    t.elapsed() < Duration::from_secs(STICKY_SPEAKER_LOCK_SECS)
+                                });
+
+                                let base_thr = settings.speaker_threshold.clamp(0.30, 0.85);
+                                let strong_match = raw_sim >= base_thr
+                                    || (z_score >= 2.25 && raw_sim >= (base_thr - 0.06).max(0.34));
+
+                                if strong_match {
+                                    speaker_accepted = true;
+                                    last_verified_at = Some(Instant::now());
+                                } else if lock_active && raw_sim >= (base_thr - 0.10).max(0.34) {
+                                    // Sticky Speaker Lock keeps short consecutive tasbeeh utterances alive!
+                                    speaker_accepted = true;
+                                } else {
+                                    speaker_accepted = false;
+                                    if raw_sim < 0.28 {
+                                        last_verified_at = None;
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // 2. Hybrid Closed-Set Acoustic Classifier + GPU/CPU Whisper Consensus
+                // 2. Level-1 FastConformer-CTC (Prefix Beam Search + Active-Wird Hotwords)
+                //    + Level-2 Whisper Large-v3-Turbo (809M Deep Arabic LM Verifier / Pro Mode)
                 let mut transcript = String::new();
                 let mut latency_ms = 0u64;
                 let mut delta_hits: Vec<DhikrHit> = Vec::new();
-                let mut classifier_conf: Option<f32> = None;
-                let mut decision_source = "whisper".to_string();
+                let mut asr_conf: Option<f32> = None;
+                let mut decision_source;
 
                 if speaker_accepted {
-                    let cls_res = eng.classify_dhikr(&samples);
-                    let has_any_custom_prototype = dhikrs
+                    let hotword_phrases: Vec<String> = dhikrs
                         .iter()
-                        .any(|d| !eng.classifier_knows_key(&d.key) || dhikr_prototypes.contains_key(&d.id));
-                    let all_active_known = !dhikrs.is_empty()
-                        && !has_any_custom_prototype
-                        && dhikrs.iter().all(|d| eng.classifier_knows_key(&d.key));
+                        .filter(|d| d.is_enabled)
+                        .flat_map(|d| {
+                            std::iter::once(d.canonical_phrase.clone())
+                                .chain(d.aliases.iter().cloned())
+                        })
+                        .collect();
 
-                    if let Some(cls) = cls_res.as_ref() {
-                        latency_ms += cls.latency_ms;
-                        classifier_conf = Some(cls.top_dhikr_prob);
-                    }
+                    let pure_turbo_final =
+                        !is_partial && eng.active_engine == "whisper_turbo" && eng.has_turbo_verifier();
 
-                    // Fast-path veto: if all active Wirds are covered by the closed-set acoustic
-                    // classifier AND it confidently detects everyday speech, skip Whisper completely!
-                    let fast_rejected = all_active_known
-                        && cls_res.as_ref().is_some_and(|c| {
-                            c.not_dhikr_prob >= CLASSIFIER_FAST_REJECT_NOT_DHIKR
-                                && c.top_dhikr_prob < CLASSIFIER_FAST_REJECT_TOP_MAX
-                        });
+                    let mut total_hits: Vec<DhikrHit>;
 
-                    let total_hits = if fast_rejected {
-                        decision_source = "classifier-veto".to_string();
-                        Vec::new()
+                    if pure_turbo_final {
+                        if let Some((turbo_text, turbo_ms)) = eng.transcribe_turbo_verifier(&clean_samples) {
+                            transcript = turbo_text;
+                            latency_ms = turbo_ms;
+                            asr_conf = Some(0.92);
+                            if transcript.is_empty() {
+                                decision_source = "low-conf-reject".to_string();
+                                total_hits = Vec::new();
+                            } else if is_pure_casual_filler_transcript(&transcript, &dhikrs) {
+                                decision_source = "filler-veto".to_string();
+                                total_hits = Vec::new();
+                            } else {
+                                let turbo_hits =
+                                    match_dhikrs(&transcript, &dhikrs, settings.fuzzy_match_threshold);
+                                if !turbo_hits.is_empty() {
+                                    decision_source = "whisper-turbo-pro".to_string();
+                                    total_hits = turbo_hits;
+                                } else {
+                                    decision_source = "ignored-speech".to_string();
+                                    total_hits = Vec::new();
+                                }
+                            }
+                        } else {
+                            decision_source = "low-conf-reject".to_string();
+                            total_hits = Vec::new();
+                        }
                     } else {
-                        let (text, w_ms) = eng.transcribe(&samples);
-                        transcript = text;
-                        latency_ms += w_ms;
+                        let fc_res = eng.transcribe_universal(&clean_samples, &hotword_phrases);
+                        transcript = fc_res.text.clone();
+                        latency_ms = fc_res.latency_ms;
+                        asr_conf = Some(fc_res.mean_confidence);
 
-                        // Hard veto for everyday casual Arabic expressions containing 'الله'
-                        // (e.g. "والله", "إن شاء الله", "ما شاء الله", "بسم الله", "الله يعطيك العافية")
-                        if is_pure_casual_filler_transcript(&transcript, &dhikrs) {
+                        total_hits = if transcript.is_empty()
+                            || fc_res.mean_confidence < MIN_ASR_RESCUE_CONFIDENCE
+                        {
+                            decision_source = "low-conf-reject".to_string();
+                            Vec::new()
+                        } else if is_pure_casual_filler_transcript(&transcript, &dhikrs) {
                             decision_source = "filler-veto".to_string();
                             Vec::new()
                         } else {
-                            let whisper_hits = if !transcript.is_empty() {
+                            let direct_hits = if fc_res.mean_confidence >= MIN_ASR_DIRECT_CONFIDENCE {
                                 match_dhikrs(&transcript, &dhikrs, settings.fuzzy_match_threshold)
                             } else {
                                 Vec::new()
                             };
 
-                            if let Some(cls) = cls_res.as_ref() {
-                                let (resolved, src) = resolve_consensus_hits(
-                                    cls,
-                                    &whisper_hits,
-                                    &dhikrs,
-                                    &dhikr_prototypes,
-                                    |k| eng.classifier_knows_key(k),
-                                    samples.len(),
-                                );
-                                decision_source = src;
-                                resolved
+                            if !direct_hits.is_empty() {
+                                decision_source = "fastconformer".to_string();
+                                direct_hits
+                            } else if !is_partial && clean_samples.len() <= MAX_PARTIAL_WINDOW_SAMPLES {
+                                // Open-vocabulary CTC Forward LLR Rescue (now also rescues low-confidence whispers >= 0.26!)
+                                if let Some(rescued) = rescue_via_ctc_llr(eng, &fc_res, &dhikrs) {
+                                    decision_source = "ctc-open-vocab".to_string();
+                                    vec![rescued]
+                                } else if fc_res.mean_confidence < MIN_ASR_DIRECT_CONFIDENCE {
+                                    decision_source = "low-conf-reject".to_string();
+                                    Vec::new()
+                                } else {
+                                    decision_source = "ignored-speech".to_string();
+                                    Vec::new()
+                                }
+                            } else if fc_res.mean_confidence < MIN_ASR_DIRECT_CONFIDENCE {
+                                decision_source = "low-conf-reject".to_string();
+                                Vec::new()
                             } else {
-                                whisper_hits
+                                decision_source = "ignored-speech".to_string();
+                                Vec::new()
+                            }
+                        };
+
+                        // Level-2 Pro Hybrid Deep Arabic Verifier (Whisper Large-v3-Turbo 809M):
+                        // Runs automatically on finalized clips when FastConformer missed or was unsure,
+                        // giving instant <120ms speed on clear tasbeeh + 809M Arabic LM rescue on hard clips!
+                        let wants_pro_verify = !is_partial
+                            && eng.active_engine == "pro_hybrid"
+                            && eng.has_turbo_verifier()
+                            && clean_samples.len() >= 5_600
+                            && clean_samples.len() <= PRO_TURBO_MAX_SAMPLES
+                            && compute_rms(&clean_samples) >= 0.004
+                            && ((total_hits.is_empty()
+                                && !(decision_source == "filler-veto"
+                                    && fc_res.mean_confidence >= 0.72))
+                                || fc_res.mean_confidence < 0.56);
+
+                        if wants_pro_verify {
+                            if let Some((turbo_text, turbo_ms)) =
+                                eng.transcribe_turbo_verifier(&clean_samples)
+                            {
+                                latency_ms = latency_ms.saturating_add(turbo_ms);
+                                if !turbo_text.is_empty()
+                                    && !is_pure_casual_filler_transcript(&turbo_text, &dhikrs)
+                                {
+                                    let turbo_hits = match_dhikrs(
+                                        &turbo_text,
+                                        &dhikrs,
+                                        settings.fuzzy_match_threshold,
+                                    );
+                                    let fc_count: i64 = total_hits.iter().map(|h| h.count).sum();
+                                    let turbo_count: i64 =
+                                        turbo_hits.iter().map(|h| h.count).sum();
+                                    if turbo_count > fc_count {
+                                        transcript = turbo_text;
+                                        total_hits = turbo_hits;
+                                        decision_source = "whisper-turbo-pro".to_string();
+                                    }
+                                }
                             }
                         }
-                    };
+                    }
 
                     for mut hit in total_hits {
                         let already = *burst_counted.get(&hit.dhikr_id).unwrap_or(&0);
@@ -971,7 +1046,7 @@ fn run_ai_worker(
                         speaker_accepted,
                         latency_ms,
                         is_partial,
-                        classifier_confidence: classifier_conf,
+                        classifier_confidence: asr_conf,
                         decision_source,
                         hits: delta_hits,
                     };
@@ -982,24 +1057,109 @@ fn run_ai_worker(
     }
 }
 
-fn compute_enrolled_profile(eng: &mut AiEngine, captured: &[f32]) -> Result<UserVoiceProfile> {
+/// Open-vocabulary CTC Forward LLR Rescue:
+/// Works identically for ANY built-in OR brand-new user-added dhikr with ZERO retraining.
+/// Rescues a slightly degraded Bluetooth/whisper utterance ONLY when:
+/// 1. The CTC acoustic lattice strongly supports the dhikr (LLR >= -0.36)
+/// 2. It beats the 2nd-best active dhikr AND all common everyday "Allah" fillers by >= 0.22
+/// 3. The decoded text length is consistent with a single dhikr utterance (prevents long-sentence FPs).
+fn rescue_via_ctc_llr(
+    eng: &AiEngine,
+    fc_res: &FastConformerResult,
+    active_dhikrs: &[DhikrItem],
+) -> Option<DhikrHit> {
+    if fc_res.log_probs.is_empty() || active_dhikrs.is_empty() {
+        return None;
+    }
+    let norm_tx = normalize_arabic(&fc_res.text);
+    let tx_chars = norm_tx.chars().count();
+    if tx_chars < 4 {
+        return None;
+    }
+
+    let mut scores: Vec<(&DhikrItem, f32)> = Vec::new();
+    for d in active_dhikrs.iter().filter(|x| x.is_enabled) {
+        let mut best_for_d = -10.0f32;
+        let candidates = std::iter::once(d.canonical_phrase.as_str())
+            .chain(d.aliases.iter().map(String::as_str));
+        for phrase in candidates {
+            let p_chars = normalize_arabic(phrase).chars().count();
+            // Length ratio guard: only rescue when utterance length is comparable to the dhikr
+            if p_chars == 0 || tx_chars * 2 < p_chars || tx_chars > p_chars * 2 + 4 {
+                continue;
+            }
+            let llr = eng.score_phrase_ctc_llr(fc_res, phrase);
+            if llr > best_for_d {
+                best_for_d = llr;
+            }
+        }
+        if best_for_d > -9.0 {
+            scores.push((d, best_for_d));
+        }
+    }
+
+    scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let (best_dhikr, best_llr) = *scores.first()?;
+    if best_llr < CTC_RESCUE_MIN_LLR {
+        return None;
+    }
+
+    let second_llr = scores.get(1).map(|x| x.1).unwrap_or(-5.0);
+    if best_llr - second_llr < CTC_RESCUE_MIN_MARGIN {
+        return None;
+    }
+
+    // Compete against everyday "Allah" fillers in CTC lattice so "والله / إن شاء الله" NEVER rescue!
+    const FILLER_COMPETITORS: &[&str] = &[
+        "والله",
+        "إن شاء الله",
+        "ما شاء الله",
+        "بسم الله",
+        "يا الله",
+        "الله يعطيك العافية",
+        "الله يهديك",
+        "الله يسلمك",
+    ];
+    for filler in FILLER_COMPETITORS {
+        let f_llr = eng.score_phrase_ctc_llr(fc_res, filler);
+        if f_llr + 0.15 >= best_llr {
+            return None;
+        }
+    }
+
+    Some(DhikrHit {
+        dhikr_id: best_dhikr.id,
+        display_name: best_dhikr.display_name.clone(),
+        count: 1,
+        confidence: (1.0 + best_llr).clamp(0.60, 0.99),
+        matched_text: fc_res.text.clone(),
+    })
+}
+
+fn compute_enrolled_profile(
+    eng: &mut AiEngine,
+    captured: &[f32],
+    append_condition: bool,
+    existing: Option<UserVoiceProfile>,
+) -> Result<UserVoiceProfile> {
+    let clean = eng.enhance_audio(captured, true);
     let win = (TARGET_SAMPLE_RATE as usize * 5) / 2; // 2.5s
     let hop = (TARGET_SAMPLE_RATE as usize * 5) / 4; // 1.25s
     let mut embeddings: Vec<Vec<f32>> = Vec::new();
 
     let mut start = 0usize;
-    while start + win <= captured.len() {
-        let slice = &captured[start..start + win];
-        if compute_rms(slice) >= 0.008 {
-            if let Some(emb) = eng.extract_embedding(slice) {
+    while start + win <= clean.len() {
+        let slice = &clean[start..start + win];
+        if compute_rms(slice) >= 0.006 {
+            if let Some(emb) = eng.extract_speaker_embedding(slice) {
                 embeddings.push(emb);
             }
         }
         start += hop;
     }
 
-    if embeddings.is_empty() && captured.len() >= TARGET_SAMPLE_RATE as usize {
-        if let Some(emb) = eng.extract_embedding(captured) {
+    if embeddings.is_empty() && clean.len() >= TARGET_SAMPLE_RATE as usize {
+        if let Some(emb) = eng.extract_speaker_embedding(&clean) {
             embeddings.push(emb);
         }
     }
@@ -1019,10 +1179,36 @@ fn compute_enrolled_profile(eng: &mut AiEngine, captured: &[f32]) -> Result<User
     }
     l2_normalize_in_place(&mut avg);
 
+    let mut prototypes = Vec::new();
+    let mut primary = avg.clone();
+    let mut total_samples = embeddings.len() as i64;
+
+    if append_condition {
+        if let Some(prev) = existing {
+            let compatible: Vec<Vec<f32>> = prev
+                .all_prototypes()
+                .into_iter()
+                .filter(|p| p.len() == dim)
+                .collect();
+            if !compatible.is_empty() {
+                primary = compatible[0].clone();
+                prototypes.extend(compatible);
+                total_samples += prev.sample_count;
+            }
+        }
+    }
+    // Keep up to 4 condition prototypes (e.g. normal, whisper, bluetooth, quiet room)
+    prototypes.push(avg);
+    if prototypes.len() > 4 {
+        let excess = prototypes.len() - 4;
+        prototypes.drain(1..1 + excess); // preserve primary[0] + latest conditions
+    }
+
     Ok(UserVoiceProfile {
         display_name: std::env::var("USERNAME").unwrap_or_else(|_| "User".into()),
-        embedding: avg,
-        sample_count: embeddings.len() as i64,
+        embedding: primary,
+        prototypes,
+        sample_count: total_samples,
         updated_at_utc: Utc::now().to_rfc3339(),
     })
 }
@@ -1060,234 +1246,27 @@ fn downmix_and_resample_f32(interleaved: &[f32], channels: usize, input_sr: u32)
     out
 }
 
-/// Hybrid Consensus Decision Layer (Acoustic Closed-Set Classifier + Whisper Free-Text):
-/// - High-confidence acoustic classifier (>= 0.68) accepts even on degraded Bluetooth 8kHz audio
-///   and uses Whisper's repetition count when multiple repetitions occurred in one breath.
-/// - Borderline acoustic confidence (0.42..0.68) requires BOTH Classifier AND Whisper to agree.
-/// - Low acoustic confidence (< 0.42) vetoes Whisper hallucinations on everyday Arabic speech.
-/// - Custom user Wirds outside the classifier's known classes pass through Whisper cleanly.
-fn resolve_consensus_hits<F>(
-    cls: &ClassificationResult,
-    whisper_hits: &[DhikrHit],
-    active_dhikrs: &[DhikrItem],
-    dhikr_prototypes: &HashMap<i64, DhikrPrototype>,
-    is_known_key: F,
-    num_samples: usize,
-) -> (Vec<DhikrHit>, String)
-where
-    F: Fn(&str) -> bool,
-{
-    let mut final_hits: Vec<DhikrHit> = Vec::new();
-    let mut source = "classifier-veto".to_string();
-
-    let mut whisper_by_id: HashMap<i64, &DhikrHit> = HashMap::new();
-    for h in whisper_hits {
-        whisper_by_id.insert(h.dhikr_id, h);
+/// Finds the lowest-energy 40ms breath valley inside `[search_start..search_end]` so continuous
+/// multi-repetition tasbeeh slices cleanly right between two repetitions instead of mid-word.
+fn find_energy_valley(samples: &[f32], search_start: usize, search_end: usize) -> usize {
+    const WIN: usize = 640; // 40ms at 16kHz
+    const STEP: usize = 160; // 10ms hop
+    let end = search_end.min(samples.len());
+    if end <= search_start + WIN {
+        return end.min(samples.len());
     }
-
-    // 1. Evaluate acoustic closed-set top prediction against active core Wirds
-    if let Some(top_key) = cls.top_dhikr_key.as_deref() {
-        if let Some(target_dhikr) = active_dhikrs.iter().find(|d| d.key == top_key) {
-            let w_hit = whisper_by_id.get(&target_dhikr.id).copied();
-            if cls.top_dhikr_prob >= CLASSIFIER_HIGH_CONF
-                && cls.top_dhikr_prob > cls.not_dhikr_prob
-            {
-                let count = w_hit.map(|h| h.count.max(1)).unwrap_or(1);
-                let matched_text = w_hit
-                    .map(|h| h.matched_text.clone())
-                    .unwrap_or_else(|| target_dhikr.canonical_phrase.clone());
-                source = if w_hit.is_some() {
-                    "consensus".to_string()
-                } else {
-                    "acoustic-classifier".to_string()
-                };
-                final_hits.push(DhikrHit {
-                    dhikr_id: target_dhikr.id,
-                    display_name: target_dhikr.display_name.clone(),
-                    count,
-                    confidence: cls.top_dhikr_prob,
-                    matched_text,
-                });
-            } else if cls.top_dhikr_prob >= CLASSIFIER_CONSENSUS_CONF
-                && cls.top_dhikr_prob + 0.08 >= cls.not_dhikr_prob
-            {
-                if let Some(wh) = w_hit {
-                    source = "consensus".to_string();
-                    final_hits.push(DhikrHit {
-                        dhikr_id: target_dhikr.id,
-                        display_name: target_dhikr.display_name.clone(),
-                        count: wh.count.max(1),
-                        confidence: 0.5 * (cls.top_dhikr_prob + wh.confidence),
-                        matched_text: wh.matched_text.clone(),
-                    });
-                }
-            }
+    let mut best_idx = search_start + WIN / 2;
+    let mut best_energy = f32::INFINITY;
+    let mut pos = search_start;
+    while pos + WIN <= end {
+        let e = compute_rms(&samples[pos..pos + WIN]);
+        if e < best_energy {
+            best_energy = e;
+            best_idx = pos + WIN / 2;
         }
+        pos += STEP;
     }
-
-    // 2. Evaluate user-trained Few-Shot Voice Prototypes (works for ANY custom or user-enrolled dhikr!)
-    if !cls.feature_vec.is_empty() && !dhikr_prototypes.is_empty() {
-        let mut best_proto: Option<(&DhikrItem, f32)> = None;
-        for dhikr in active_dhikrs {
-            if final_hits.iter().any(|h| h.dhikr_id == dhikr.id) {
-                continue;
-            }
-            if let Some(proto) = dhikr_prototypes.get(&dhikr.id) {
-                let sim = cosine_similarity(&cls.feature_vec, &proto.embedding);
-                if best_proto.is_none_or(|(_, prev)| sim > prev) {
-                    best_proto = Some((dhikr, sim));
-                }
-            }
-        }
-
-        if let Some((dhikr, sim)) = best_proto {
-            let w_hit = whisper_by_id.get(&dhikr.id).copied();
-            if sim >= PROTOTYPE_HIGH_SIM {
-                let count = w_hit.map(|h| h.count.max(1)).unwrap_or(1);
-                let matched_text = w_hit
-                    .map(|h| h.matched_text.clone())
-                    .unwrap_or_else(|| dhikr.canonical_phrase.clone());
-                source = if w_hit.is_some() {
-                    "consensus".to_string()
-                } else {
-                    "voice-prototype".to_string()
-                };
-                final_hits.push(DhikrHit {
-                    dhikr_id: dhikr.id,
-                    display_name: dhikr.display_name.clone(),
-                    count,
-                    confidence: sim,
-                    matched_text,
-                });
-            } else if sim >= PROTOTYPE_CONSENSUS_SIM {
-                if let Some(wh) = w_hit {
-                    source = "consensus".to_string();
-                    final_hits.push(DhikrHit {
-                        dhikr_id: dhikr.id,
-                        display_name: dhikr.display_name.clone(),
-                        count: wh.count.max(1),
-                        confidence: 0.5 * (sim + wh.confidence),
-                        matched_text: wh.matched_text.clone(),
-                    });
-                }
-            }
-        }
-    }
-
-    // 3. Secondary Whisper hits:
-    //    - Custom Wirds WITHOUT a voice prototype fall back cleanly to Whisper.
-    //    - Custom Wirds WITH a voice prototype are vetoed if prototype sim < PROTOTYPE_VETO_BELOW.
-    //    - Long chained multi-dhikr breaths (>3.5s) where not_dhikr < 0.25 allow high-confidence secondary hits.
-    let is_long_dhikr_chain =
-        num_samples >= (TARGET_SAMPLE_RATE as usize * 7) / 2 && cls.not_dhikr_prob < 0.25;
-
-    for wh in whisper_hits {
-        if final_hits.iter().any(|h| h.dhikr_id == wh.dhikr_id) {
-            continue;
-        }
-        let Some(dhikr) = active_dhikrs.iter().find(|d| d.id == wh.dhikr_id) else {
-            continue;
-        };
-
-        if !is_known_key(&dhikr.key) {
-            if let Some(proto) = dhikr_prototypes.get(&dhikr.id) {
-                let sim = if !cls.feature_vec.is_empty() {
-                    cosine_similarity(&cls.feature_vec, &proto.embedding)
-                } else {
-                    1.0
-                };
-                if sim < PROTOTYPE_VETO_BELOW {
-                    continue;
-                }
-            }
-            final_hits.push(wh.clone());
-            if source == "classifier-veto" {
-                source = "whisper-custom".to_string();
-            }
-        } else if is_long_dhikr_chain && wh.confidence >= 0.90 {
-            final_hits.push(wh.clone());
-            source = "consensus".to_string();
-        }
-    }
-
-    (final_hits, source)
-}
-
-fn compute_dhikr_prototype(
-    eng: &mut AiEngine,
-    paths: &AppPaths,
-    settings: &AppSettings,
-    dhikr_id: i64,
-    captured: &[f32],
-) -> Result<DhikrPrototype> {
-    let mut segments: Vec<Vec<f32>> = Vec::new();
-
-    // Slice spoken repetitions cleanly using Silero VAD
-    if let Ok(mut vad) = build_silero_vad(paths, settings) {
-        for chunk in captured.chunks(VAD_WINDOW_SAMPLES) {
-            if chunk.len() == VAD_WINDOW_SAMPLES {
-                vad.accept_waveform(chunk);
-                while !vad.is_empty() {
-                    let seg = vad.front();
-                    vad.pop();
-                    if seg.samples.len() >= (TARGET_SAMPLE_RATE as usize / 3)
-                        && compute_rms(&seg.samples) >= 0.006
-                    {
-                        segments.push(seg.samples);
-                    }
-                }
-            }
-        }
-    }
-
-    // Fallback to sliding windows if the user spoke continuously without pauses
-    if segments.is_empty() {
-        let win = (TARGET_SAMPLE_RATE as usize * 22) / 10; // 2.2s
-        let hop = (TARGET_SAMPLE_RATE as usize * 15) / 10; // 1.5s
-        let mut start = 0usize;
-        while start + win <= captured.len() {
-            let slice = &captured[start..start + win];
-            if compute_rms(slice) >= 0.008 {
-                segments.push(slice.to_vec());
-            }
-            start += hop;
-        }
-    }
-
-    if segments.is_empty() && captured.len() >= (TARGET_SAMPLE_RATE as usize / 2) {
-        if compute_rms(captured) >= 0.006 {
-            segments.push(captured.to_vec());
-        }
-    }
-
-    let mut embeddings: Vec<Vec<f32>> = Vec::new();
-    for seg in &segments {
-        if let Some(emb) = eng.extract_dhikr_prototype(seg) {
-            embeddings.push(emb);
-        }
-    }
-
-    if embeddings.is_empty() {
-        return Err(anyhow!(
-            "لم يتم التقاط صوت واضح كافٍ لتدريب الذكر. يرجى تكرار الذكر 3 إلى 5 مرات بصوت واضح."
-        ));
-    }
-
-    let dim = embeddings[0].len();
-    let mut avg = vec![0.0f32; dim];
-    for emb in &embeddings {
-        for (i, &v) in emb.iter().enumerate() {
-            avg[i] += v;
-        }
-    }
-    l2_normalize_in_place(&mut avg);
-
-    Ok(DhikrPrototype {
-        dhikr_id,
-        embedding: avg,
-        sample_count: embeddings.len() as i64,
-        updated_at_utc: Utc::now().to_rfc3339(),
-    })
+    best_idx
 }
 
 fn write_pcm16_wav(path: &Path, samples_16k: &[f32], sample_rate: u32) -> Result<()> {
@@ -1300,13 +1279,13 @@ fn write_pcm16_wav(path: &Path, samples_16k: &[f32], sample_rate: u32) -> Result
     file.write_all(&riff_size.to_le_bytes())?;
     file.write_all(b"WAVE")?;
     file.write_all(b"fmt ")?;
-    file.write_all(&16u32.to_le_bytes())?; // PCM fmt chunk size
-    file.write_all(&1u16.to_le_bytes())?; // AudioFormat = PCM
-    file.write_all(&1u16.to_le_bytes())?; // Mono
+    file.write_all(&16u32.to_le_bytes())?;
+    file.write_all(&1u16.to_le_bytes())?;
+    file.write_all(&1u16.to_le_bytes())?;
     file.write_all(&sample_rate.to_le_bytes())?;
-    file.write_all(&(sample_rate * 2).to_le_bytes())?; // ByteRate
-    file.write_all(&2u16.to_le_bytes())?; // BlockAlign
-    file.write_all(&16u16.to_le_bytes())?; // BitsPerSample
+    file.write_all(&(sample_rate * 2).to_le_bytes())?;
+    file.write_all(&2u16.to_le_bytes())?;
+    file.write_all(&16u16.to_le_bytes())?;
     file.write_all(b"data")?;
     file.write_all(&data_bytes.to_le_bytes())?;
 

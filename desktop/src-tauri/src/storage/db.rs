@@ -527,12 +527,38 @@ impl Database {
             .optional()?;
 
         Ok(row.and_then(|(display_name, emb_json, sample_count, updated_at_utc)| {
+            // Support both new multi-prototype object {"primary":[...],"prototypes":[[...],...]} and legacy Vec<f32>
+            #[derive(serde::Deserialize)]
+            struct StoredMulti {
+                primary: Vec<f32>,
+                #[serde(default)]
+                prototypes: Vec<Vec<f32>>,
+            }
+
+            if let Ok(multi) = serde_json::from_str::<StoredMulti>(&emb_json) {
+                if !multi.primary.is_empty() {
+                    let protos = if multi.prototypes.is_empty() {
+                        vec![multi.primary.clone()]
+                    } else {
+                        multi.prototypes
+                    };
+                    return Some(UserVoiceProfile {
+                        display_name,
+                        embedding: multi.primary,
+                        prototypes: protos,
+                        sample_count,
+                        updated_at_utc,
+                    });
+                }
+            }
+
             let embedding: Vec<f32> = serde_json::from_str(&emb_json).ok()?;
             if embedding.is_empty() {
                 None
             } else {
                 Some(UserVoiceProfile {
                     display_name,
+                    prototypes: vec![embedding.clone()],
                     embedding,
                     sample_count,
                     updated_at_utc,
@@ -543,7 +569,11 @@ impl Database {
 
     pub fn save_voice_profile(&self, profile: &UserVoiceProfile) -> Result<()> {
         let conn = self.connect()?;
-        let emb_json = serde_json::to_string(&profile.embedding)?;
+        let payload = serde_json::json!({
+            "primary": profile.embedding,
+            "prototypes": profile.all_prototypes(),
+        });
+        let emb_json = serde_json::to_string(&payload)?;
         conn.execute(
             "INSERT INTO voice_profiles (id, display_name, embedding_json, sample_count, updated_at_utc)
              VALUES (1, ?1, ?2, ?3, ?4)

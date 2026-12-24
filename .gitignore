@@ -17,6 +17,7 @@ training/segments/
 training/external_data/
 training/checkpoints/
 training/feedback/
+training/zeroshot_eval/
 training/eval_report.json
 *.pyc
 

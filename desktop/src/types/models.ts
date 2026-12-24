@@ -120,9 +120,30 @@ export interface AudioDeviceInfo {
   isDefault: boolean;
 }
 
+export type HudLayout = 'detailed' | 'compact' | 'minimal';
+export type HudPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'custom';
+export type HudScale = 'sm' | 'md' | 'lg';
+export type HudAccent = 'emerald' | 'gold' | 'obsidian';
+
+export interface HudSettings {
+  enabled: boolean;
+  layout: HudLayout;
+  position: HudPosition;
+  opacity: number;
+  scale: HudScale;
+  accent: HudAccent;
+  clickThrough: boolean;
+  collapsed: boolean;
+  showTranscript: boolean;
+  showWirds: boolean;
+  toggleShortcut: string;
+  customX: number | null;
+  customY: number | null;
+}
+
 export interface AppSettings {
   microphoneDeviceIndex: number;
-  engineMode: 'turbo' | 'base';
+  engineMode: string;
   speakerVerificationEnabled: boolean;
   speakerThreshold: number;
   vadThreshold: number;
@@ -131,7 +152,9 @@ export interface AppSettings {
   remindersEnabled: boolean;
   reminderPriority: number;
   celebrationsEnabled: boolean;
+  denoiserEnabled: boolean;
   minimizeToTray: boolean;
+  hud: HudSettings;
 }
 
 export interface CelebrationPayload {

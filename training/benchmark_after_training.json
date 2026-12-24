@@ -1,0 +1,277 @@
+{
+  "tag": "after_training",
+  "model": "models/fastconformer-ar/model.int8.onnx",
+  "asr": {
+    "core_clean": {
+      "suite": "Core Held-Out",
+      "condition": "clean",
+      "tp": 35,
+      "fn": 0,
+      "wrong": 0,
+      "fp": 1,
+      "tn": 119,
+      "recall_pct": 100.0,
+      "precision_pct": 97.22,
+      "fpr_pct": 0.83,
+      "fp_per_hour": 9.78,
+      "avg_cpu_ms": 444.9,
+      "cpu_rtf": 0.146,
+      "sample_errors": [
+        [
+          "FP",
+          "silence_or_noise",
+          "allahuakbar",
+          "الله الله أكبر",
+          0.893,
+          "training/segments/clips/allahuakbar_noise_000.wav"
+        ]
+      ]
+    },
+    "zeroshot_clean": {
+      "suite": "ZERO-SHOT Unseen",
+      "condition": "clean",
+      "tp": 61,
+      "fn": 3,
+      "wrong": 0,
+      "fp": 0,
+      "tn": 60,
+      "recall_pct": 95.31,
+      "precision_pct": 100.0,
+      "fpr_pct": 0.0,
+      "fp_per_hour": 0.0,
+      "avg_cpu_ms": 414.7,
+      "cpu_rtf": 0.131,
+      "sample_errors": [
+        [
+          "FN",
+          "ya_hayyu_ya_qayyum",
+          null,
+          "يا خي يا أي برفمتك استستغيث بس لفلش كل",
+          0.744,
+          "training/zeroshot_eval/zs_ya_hayyu_ya_qayyum_067bcb0464.wav"
+        ],
+        [
+          "FN",
+          "allahumma_innaka_afuww",
+          null,
+          "اللهم إنك عفو تعفو واف عني",
+          0.757,
+          "training/zeroshot_eval/zs_allahumma_innaka_afuww_ac426171bf.wav"
+        ],
+        [
+          "FN",
+          "allahumma_innaka_afuww",
+          null,
+          "اللهم إنك عفو تعفو وعاف عني",
+          0.797,
+          "training/zeroshot_eval/zs_allahumma_innaka_afuww_20200c30b7.wav"
+        ]
+      ]
+    },
+    "core_whisper": {
+      "suite": "Core Held-Out",
+      "condition": "whisper",
+      "tp": 34,
+      "fn": 1,
+      "wrong": 0,
+      "fp": 1,
+      "tn": 119,
+      "recall_pct": 97.14,
+      "precision_pct": 97.14,
+      "fpr_pct": 0.83,
+      "fp_per_hour": 9.78,
+      "avg_cpu_ms": 412.3,
+      "cpu_rtf": 0.135,
+      "sample_errors": [
+        [
+          "FN",
+          "alhamdulillah",
+          null,
+          "الحمدل",
+          0.723,
+          "training/external_data/tts_dhikr/alhamdulillah_val_aa6ffcea47.wav"
+        ],
+        [
+          "FP",
+          "silence_or_noise",
+          "allahuakbar",
+          "الله أكبر",
+          0.523,
+          "training/segments/clips/allahuakbar_noise_000.wav"
+        ]
+      ]
+    },
+    "zeroshot_whisper": {
+      "suite": "ZERO-SHOT Unseen",
+      "condition": "whisper",
+      "tp": 60,
+      "fn": 4,
+      "wrong": 0,
+      "fp": 0,
+      "tn": 60,
+      "recall_pct": 93.75,
+      "precision_pct": 100.0,
+      "fpr_pct": 0.0,
+      "fp_per_hour": 0.0,
+      "avg_cpu_ms": 465.1,
+      "cpu_rtf": 0.147,
+      "sample_errors": [
+        [
+          "FN",
+          "ya_hayyu_ya_qayyum",
+          null,
+          "يا ث يوم بررفنتك استغيث بس لش ليش ان كل الله",
+          0.678,
+          "training/zeroshot_eval/zs_ya_hayyu_ya_qayyum_067bcb0464.wav"
+        ],
+        [
+          "FN",
+          "ya_hayyu_ya_qayyum",
+          null,
+          "يا ثي يا يومفتك استغيث بس لفليش ان كل الله",
+          0.648,
+          "training/zeroshot_eval/zs_ya_hayyu_ya_qayyum_31911c0571.wav"
+        ],
+        [
+          "FN",
+          "allahumma_innaka_afuww",
+          null,
+          "اللهم إنك عفو تحب العفو تف",
+          0.895,
+          "training/zeroshot_eval/zs_allahumma_innaka_afuww_d4a817f69b.wav"
+        ],
+        [
+          "FN",
+          "allahumma_innaka_afuww",
+          null,
+          "اللهم إنك عفو تحب العفو فاعف",
+          0.91,
+          "training/zeroshot_eval/zs_allahumma_innaka_afuww_ccf78fbe5c.wav"
+        ]
+      ]
+    },
+    "core_bluetooth": {
+      "suite": "Core Held-Out",
+      "condition": "bluetooth",
+      "tp": 33,
+      "fn": 2,
+      "wrong": 0,
+      "fp": 1,
+      "tn": 119,
+      "recall_pct": 94.29,
+      "precision_pct": 97.06,
+      "fpr_pct": 0.83,
+      "fp_per_hour": 9.78,
+      "avg_cpu_ms": 444.1,
+      "cpu_rtf": 0.145,
+      "sample_errors": [
+        [
+          "FN",
+          "alhamdulillah",
+          null,
+          "الحمد الحمدل",
+          0.644,
+          "training/external_data/tts_dhikr/alhamdulillah_val_15a20dc781.wav"
+        ],
+        [
+          "FN",
+          "alhamdulillah",
+          null,
+          "الحمدل",
+          0.779,
+          "training/external_data/tts_dhikr/alhamdulillah_val_aa6ffcea47.wav"
+        ],
+        [
+          "FP",
+          "silence_or_noise",
+          "allahuakbar",
+          "الله أكبر",
+          0.996,
+          "training/segments/clips/allahuakbar_noise_000.wav"
+        ]
+      ]
+    },
+    "zeroshot_bluetooth": {
+      "suite": "ZERO-SHOT Unseen",
+      "condition": "bluetooth",
+      "tp": 56,
+      "fn": 7,
+      "wrong": 1,
+      "fp": 0,
+      "tn": 60,
+      "recall_pct": 87.5,
+      "precision_pct": 98.25,
+      "fpr_pct": 0.0,
+      "fp_per_hour": 0.0,
+      "avg_cpu_ms": 448.1,
+      "cpu_rtf": 0.141,
+      "sample_errors": [
+        [
+          "FN",
+          "hasbunallah",
+          null,
+          "هكدنا لا ونعم الوكيل هكدنا لا ونعم الوكيل",
+          0.824,
+          "training/zeroshot_eval/zs_hasbunallah_302145a85c.wav"
+        ],
+        [
+          "FN",
+          "hasbunallah",
+          null,
+          "هنا لا ونعم الوكيل هاتدنا لا ونعم الوكيل",
+          0.82,
+          "training/zeroshot_eval/zs_hasbunallah_5fc53962fc.wav"
+        ],
+        [
+          "FN",
+          "ya_hayyu_ya_qayyum",
+          null,
+          "يا حي يوم بحلتك تغيث ما تلحلي شك الله",
+          0.668,
+          "training/zeroshot_eval/zs_ya_hayyu_ya_qayyum_31911c0571.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحانان الله وبحمده سبحان الله العظيم",
+          0.933,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_e096cac748.wav"
+        ],
+        [
+          "FN",
+          "allahumma_innaka_afuww",
+          null,
+          "اللهم إنك عفوك تحبعفووكف عن",
+          0.716,
+          "training/zeroshot_eval/zs_allahumma_innaka_afuww_ac426171bf.wav"
+        ],
+        [
+          "FN",
+          "allahumma_innaka_afuww",
+          null,
+          "اللهم إنك عفو تحب العفو تعف",
+          0.928,
+          "training/zeroshot_eval/zs_allahumma_innaka_afuww_8c9072eff0.wav"
+        ],
+        [
+          "FN",
+          "allahumma_innaka_afuww",
+          null,
+          "اللهم إنك عفو تحب العفوعفو",
+          0.907,
+          "training/zeroshot_eval/zs_allahumma_innaka_afuww_e5f558e7ca.wav"
+        ],
+        [
+          "FN",
+          "allahumma_innaka_afuww",
+          null,
+          "اللهم إنك عفو تحب العفو تاق",
+          0.892,
+          "training/zeroshot_eval/zs_allahumma_innaka_afuww_d4a817f69b.wav"
+        ]
+      ]
+    }
+  },
+  "speaker_verification": {}
+}

@@ -5,6 +5,7 @@ import {
   BookOpenCheck,
   Cpu,
   Fingerprint,
+  Layers,
   Mic,
   Pause,
   Play,
@@ -29,15 +30,19 @@ export function AppShell() {
   const {
     snapshot,
     status,
+    settings,
     audioLevel,
     celebration,
     reminder,
     errorMessage,
     togglePrimaryListening,
     stopListening,
+    toggleHud,
     dismissCelebration,
     dismissReminder,
   } = useTasbeehStore();
+
+  const hudEnabled = settings?.hud?.enabled ?? true;
 
   const isActive = status.isListening && !status.isPaused;
   const primaryLabel = !status.isListening
@@ -96,15 +101,37 @@ export function AppShell() {
 
           <span className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold tabular-nums">
             <Cpu className="w-3.5 h-3.5" strokeWidth={1.8} />
-            <span>{status.activeEngine === 'turbo' ? 'Turbo' : 'Base'}</span>
+            <span>
+              {status.activeEngine === 'pro_hybrid'
+                ? 'Pro Hybrid'
+                : status.activeEngine === 'whisper_turbo'
+                  ? 'Whisper Turbo'
+                  : status.activeEngine === 'whisper'
+                    ? 'Whisper'
+                    : 'FastConformer'}
+            </span>
             <span>•</span>
             <span>{providerLabel}</span>
             {status.lastLatencyMs > 0 && <span>• {status.lastLatencyMs}ms</span>}
           </span>
         </div>
 
-        {/* Quick Mic Controls */}
+        {/* Quick Mic & Live HUD Controls */}
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void toggleHud()}
+            title={hudEnabled ? APP_STRINGS.hud.toggleBtnOn : APP_STRINGS.hud.toggleBtnOff}
+            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+              hudEnabled
+                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
+                : 'bg-[#162026] border-white/[0.08] text-[#9cb3aa] hover:bg-[#1c2830] hover:text-[#ecf3f0]'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" strokeWidth={1.9} />
+            <span>HUD</span>
+          </button>
+
           <button
             type="button"
             disabled={!status.modelsReady}

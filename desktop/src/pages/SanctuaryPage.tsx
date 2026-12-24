@@ -16,14 +16,22 @@ import { useTasbeehStore } from '../store/useTasbeehStore';
 
 function decisionLabel(source: string): string {
   switch (source) {
+    case 'fastconformer':
+      return APP_STRINGS.sanctuary.decisionFastConformer;
+    case 'whisper-turbo-pro':
+      return APP_STRINGS.sanctuary.decisionWhisperTurboPro;
+    case 'ctc-open-vocab':
+      return APP_STRINGS.sanctuary.decisionCtcOpenVocab;
+    case 'low-conf-reject':
+      return APP_STRINGS.sanctuary.decisionLowConf;
+    case 'filler-veto':
+      return APP_STRINGS.sanctuary.decisionFillerVeto;
     case 'consensus':
       return APP_STRINGS.sanctuary.decisionConsensus;
     case 'acoustic-classifier':
       return APP_STRINGS.sanctuary.decisionAcoustic;
     case 'classifier-veto':
       return APP_STRINGS.sanctuary.decisionVeto;
-    case 'filler-veto':
-      return APP_STRINGS.sanctuary.decisionFillerVeto;
     case 'voice-prototype':
       return APP_STRINGS.sanctuary.decisionVoicePrototype;
     case 'whisper-custom':

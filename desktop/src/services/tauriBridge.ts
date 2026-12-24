@@ -4,6 +4,7 @@ import type {
   AppSettings,
   AudioDeviceInfo,
   DashboardSnapshot,
+  HudSettings,
   PipelineStatus,
 } from '../types/models';
 
@@ -12,6 +13,11 @@ export const tauriBridge = {
   getPipelineStatus: () => invoke<PipelineStatus>('get_pipeline_status'),
   getSettings: () => invoke<AppSettings>('get_settings'),
   saveSettings: (settings: AppSettings) => invoke<PipelineStatus>('save_settings', { settings }),
+  updateHudSettings: (hud: HudSettings) => invoke<AppSettings>('update_hud_settings', { hud }),
+  toggleHud: () => invoke<AppSettings>('toggle_hud'),
+  toggleHudCollapse: () => invoke<AppSettings>('toggle_hud_collapse'),
+  flipHudSide: () => invoke<AppSettings>('flip_hud_side'),
+  lockHudCurrentPosition: () => invoke<AppSettings>('lock_hud_current_position'),
   listMicrophones: () => invoke<AudioDeviceInfo[]>('list_microphones'),
   startListening: () => invoke<PipelineStatus>('start_listening'),
   pauseListening: () => invoke<PipelineStatus>('pause_listening'),
@@ -28,8 +34,8 @@ export const tauriBridge = {
     }),
   deleteWirdGoal: (goalId: number) =>
     invoke<DashboardSnapshot>('delete_wird_goal', { goalId }),
-  enrollVoiceProfile: (durationSecs: number) =>
-    invoke<PipelineStatus>('enroll_voice_profile', { durationSecs }),
+  enrollVoiceProfile: (durationSecs: number, mode: 'normal' | 'whisper' = 'normal') =>
+    invoke<PipelineStatus>('enroll_voice_profile', { durationSecs, mode }),
   clearVoiceProfile: () => invoke<PipelineStatus>('clear_voice_profile'),
   getNextReminder: () => invoke<import('../types/models').ReminderPayload | null>('get_next_reminder'),
   getStatsReport: (period: string, startDate?: string | null, endDate?: string | null) =>

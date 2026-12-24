@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for TasbeehPlus main and desktop overlay windows",
-  "windows": ["main", "overlay"],
+  "description": "Default capabilities for TasbeehPlus main, desktop overlay, and live HUD windows",
+  "windows": ["main", "overlay", "hud"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:window:allow-start-dragging"
   ]
 }

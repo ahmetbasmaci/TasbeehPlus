@@ -43,6 +43,94 @@ pub fn tokenize_arabic(input: &str) -> Vec<String> {
         .collect()
 }
 
+/// Splits glued Arabic tokens produced during rapid uninterrupted tasbeeh
+/// (e.g. "إليههستغفر" -> ["اليهه", "استغفر"], "اللهتوب" -> ["الله", "توب"], "أستغفرالله" -> ["استغفر", "الله"])
+/// while preserving casual everyday expressions ("والله", "بالله", etc.) untouched.
+fn deglue_arabic_tokens(tokens: Vec<String>, active_dhikrs: &[DhikrItem]) -> Vec<String> {
+    let mut anchors: Vec<String> = vec![
+        "استغفر".into(),
+        "ستغفر".into(),
+        "سبحان".into(),
+        "الحمد".into(),
+        "اللهم".into(),
+        "اتوب".into(),
+        "توب".into(),
+        "اكبر".into(),
+        "محمد".into(),
+        "سيدنا".into(),
+        "نبينا".into(),
+        "الله".into(),
+    ];
+
+    for item in active_dhikrs.iter().filter(|d| d.is_enabled) {
+        let norm = normalize_arabic(&item.canonical_phrase);
+        for w in norm.split_whitespace() {
+            if w.chars().count() >= 4 && !anchors.iter().any(|a| a == w) {
+                anchors.push(w.to_string());
+            }
+        }
+    }
+    // Prefer longer anchors first so "استغفر" splits before "ستغفر"
+    anchors.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+
+    let mut out = Vec::with_capacity(tokens.len() + 4);
+    for tok in tokens {
+        split_glued_token_recursive(&tok, &anchors, 0, &mut out);
+    }
+    out
+}
+
+fn split_glued_token_recursive(
+    tok: &str,
+    anchors: &[String],
+    depth: usize,
+    out: &mut Vec<String>,
+) {
+    let char_len = tok.chars().count();
+    // Never split short words, deep recursion, or protected casual fillers ("والله", "بالله", etc.)
+    if depth >= 3 || char_len < 6 || is_casual_filler_window(tok) {
+        out.push(tok.to_string());
+        return;
+    }
+
+    // Case 1: Leading "الله" glued to next word (e.g. "اللهتوب", "اللهوب", "اللهواتوب")
+    if let Some(rest) = tok.strip_prefix("الله") {
+        let rest_chars = rest.chars().count();
+        if rest_chars >= 2 && tok != "اللهم" && !tok.starts_with("اللهم") {
+            out.push("الله".to_string());
+            split_glued_token_recursive(rest, anchors, depth + 1, out);
+            return;
+        }
+    }
+
+    // Case 2: Known dhikr anchor glued mid-token (e.g. "إليههستغفر", "أستغفرالله", "اليهأستغفر")
+    for anchor in anchors {
+        if anchor.as_str() == tok {
+            out.push(tok.to_string());
+            return;
+        }
+        if let Some(byte_idx) = tok.find(anchor.as_str()) {
+            let prefix = &tok[..byte_idx];
+            let suffix = &tok[byte_idx..];
+            let prefix_chars = prefix.chars().count();
+            // Do not split single-letter Arabic prefixes like "و" / "ب" / "ف" / "ل" / "ا"
+            if prefix_chars >= 2 && !(prefix == "ال" && anchor.as_str() != "الله") {
+                split_glued_token_recursive(prefix, anchors, depth + 1, out);
+                // If glued "ستغفر" was clipped from "استغفر", restore leading Alef for clean matching
+                if suffix.starts_with("ستغفر") {
+                    let restored = format!("ا{suffix}");
+                    split_glued_token_recursive(&restored, anchors, depth + 1, out);
+                } else {
+                    split_glued_token_recursive(suffix, anchors, depth + 1, out);
+                }
+                return;
+            }
+        }
+    }
+
+    out.push(tok.to_string());
+}
+
 /// Maps Arabic letters into articulatory (Makharij) phonetic groups so whispered / fast
 /// pronunciation confusions (e.g. غ/خ/ح/ع, ف/و/ب/م, س/ص/ز, ت/ط/د, ر/ل/ن) carry low cost.
 fn phonetic_group(ch: char) -> u8 {
@@ -286,10 +374,11 @@ pub fn match_dhikrs(
     active_dhikrs: &[DhikrItem],
     similarity_threshold: f32,
 ) -> Vec<DhikrHit> {
-    let input_tokens = tokenize_arabic(raw_transcript);
-    if input_tokens.is_empty() || active_dhikrs.is_empty() {
+    let raw_tokens = tokenize_arabic(raw_transcript);
+    if raw_tokens.is_empty() || active_dhikrs.is_empty() {
         return Vec::new();
     }
+    let input_tokens = deglue_arabic_tokens(raw_tokens, active_dhikrs);
 
     let mut patterns: Vec<CompiledPattern<'_>> = Vec::new();
     for item in active_dhikrs.iter().filter(|d| d.is_enabled) {
@@ -590,5 +679,34 @@ mod tests {
                 "Expected astaghfirullah hit for '{sample}', got {hits:?}"
             );
         }
+    }
+
+    #[test]
+    fn matches_glued_rapid_continuous_tasbeeh_from_real_logs() {
+        let mut dhikrs = sample_dhikrs();
+        dhikrs[1].canonical_phrase = "أستغفر الله وأتوب إليه".into();
+        dhikrs[1].aliases = vec!["استغفر الله".into(), "استغفر الله العظيم".into()];
+
+        // Real rapid utterance from live session with glued "إليههستغفر" (6 repetitions)
+        let glued_six = "أستغفر الله وأتوب إليههستغفر الله أتوب إليهه أستغفر الله وأ إليهه أستغفر الله وأت اله أستغفر الله وأته أستغفر الله وأتوب اله";
+        let hits = match_dhikrs(glued_six, &dhikrs, 0.76);
+        let astagh = hits.iter().find(|h| h.dhikr_id == 2).map(|h| h.count).unwrap_or(0);
+        assert_eq!(
+            astagh, 6,
+            "Expected all 6 rapid repetitions in glued log, got {astagh} ({hits:?})"
+        );
+
+        // Real rapid utterance with glued "اللهتوب" (3 repetitions)
+        let glued_three = "أ أستغفر الله أتوب إليه أستغفر اللهتوب إليه أستغفر الله";
+        let hits3 = match_dhikrs(glued_three, &dhikrs, 0.76);
+        let astagh3 = hits3.iter().find(|h| h.dhikr_id == 2).map(|h| h.count).unwrap_or(0);
+        assert_eq!(
+            astagh3, 3,
+            "Expected all 3 rapid repetitions in glued log, got {astagh3} ({hits3:?})"
+        );
+
+        // Ensure casual Arabic with "والله" / "المستشفى" still produces zero false positives
+        let casual = match_dhikrs("والله رحت عالمستشفى إن شاء الله بكرا منرجع", &dhikrs, 0.76);
+        assert!(casual.is_empty(), "Casual speech triggered FP: {casual:?}");
     }
 }

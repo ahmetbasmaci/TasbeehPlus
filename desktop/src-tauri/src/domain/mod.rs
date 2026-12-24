@@ -170,6 +170,76 @@ pub struct AudioDeviceInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HudSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_hud_layout")]
+    pub layout: String, // "detailed" | "compact" | "minimal"
+    #[serde(default = "default_hud_position")]
+    pub position: String, // "top-left" | "top-right" | "bottom-left" | "bottom-right" | "custom"
+    #[serde(default = "default_hud_opacity")]
+    pub opacity: f32, // 0.25 ..= 1.0
+    #[serde(default = "default_hud_scale")]
+    pub scale: String, // "sm" | "md" | "lg"
+    #[serde(default = "default_hud_accent")]
+    pub accent: String, // "emerald" | "gold" | "obsidian"
+    #[serde(default)]
+    pub click_through: bool,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default = "default_true")]
+    pub show_transcript: bool,
+    #[serde(default = "default_true")]
+    pub show_wirds: bool,
+    #[serde(default = "default_hud_shortcut")]
+    pub toggle_shortcut: String,
+    #[serde(default)]
+    pub custom_x: Option<f64>,
+    #[serde(default)]
+    pub custom_y: Option<f64>,
+}
+
+fn default_hud_layout() -> String {
+    "detailed".to_string()
+}
+fn default_hud_position() -> String {
+    "top-left".to_string()
+}
+fn default_hud_opacity() -> f32 {
+    0.84
+}
+fn default_hud_scale() -> String {
+    "md".to_string()
+}
+fn default_hud_accent() -> String {
+    "emerald".to_string()
+}
+fn default_hud_shortcut() -> String {
+    "Ctrl+Shift+0".to_string()
+}
+
+impl Default for HudSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            layout: default_hud_layout(),
+            position: default_hud_position(),
+            opacity: default_hud_opacity(),
+            scale: default_hud_scale(),
+            accent: default_hud_accent(),
+            click_through: false,
+            collapsed: false,
+            show_transcript: true,
+            show_wirds: true,
+            toggle_shortcut: default_hud_shortcut(),
+            custom_x: None,
+            custom_y: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default)]
     pub microphone_device_index: usize,
@@ -192,26 +262,30 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub celebrations_enabled: bool,
     #[serde(default = "default_true")]
+    pub denoiser_enabled: bool,
+    #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub hud: HudSettings,
 }
 
 fn default_engine_mode() -> String {
-    "base".to_string()
+    "pro_hybrid".to_string()
 }
 fn default_true() -> bool {
     true
 }
 fn default_speaker_threshold() -> f32 {
-    0.42
+    0.48
 }
 fn default_vad_threshold() -> f32 {
-    0.35
+    0.38
 }
 fn default_vad_min_silence_ms() -> u32 {
-    220
+    200
 }
 fn default_fuzzy_threshold() -> f32 {
-    0.72
+    0.76
 }
 fn default_reminder_priority() -> u8 {
     1
@@ -230,7 +304,9 @@ impl Default for AppSettings {
             reminders_enabled: true,
             reminder_priority: default_reminder_priority(),
             celebrations_enabled: true,
+            denoiser_enabled: true,
             minimize_to_tray: true,
+            hud: HudSettings::default(),
         }
     }
 }
@@ -240,8 +316,22 @@ impl Default for AppSettings {
 pub struct UserVoiceProfile {
     pub display_name: String,
     pub embedding: Vec<f32>,
+    #[serde(default)]
+    pub prototypes: Vec<Vec<f32>>,
     pub sample_count: i64,
     pub updated_at_utc: String,
+}
+
+impl UserVoiceProfile {
+    pub fn all_prototypes(&self) -> Vec<Vec<f32>> {
+        if !self.prototypes.is_empty() {
+            self.prototypes.clone()
+        } else if !self.embedding.is_empty() {
+            vec![self.embedding.clone()]
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

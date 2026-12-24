@@ -1,101 +1,111 @@
-use std::time::Instant;
-
 use anyhow::{anyhow, Result};
 
-use crate::ai::dhikr_classifier::{ClassificationResult, DhikrClassifier};
-use crate::ai::sherpa_ffi::{EmbeddingExtractor, SileroVad, WhisperRecognizer};
+use crate::ai::fastconformer::{
+    preprocess_audio_for_speech, FastConformerEngine, FastConformerResult,
+};
+use crate::ai::sherpa_ffi::{EmbeddingExtractor, GtcrnDenoiser, SileroVad, WhisperRecognizer};
+use crate::ai::speaker_redimnet::ReDimNetSpeakerVerifier;
 use crate::config::AppPaths;
 use crate::domain::AppSettings;
 
 pub struct AiEngine {
-    pub whisper: WhisperRecognizer,
-    pub classifier: Option<DhikrClassifier>,
-    pub speaker: Option<EmbeddingExtractor>,
+    pub fastconformer: Option<FastConformerEngine>,
+    pub whisper_turbo: Option<WhisperRecognizer>,
+    pub whisper_fallback: Option<WhisperRecognizer>,
+    pub denoiser: Option<GtcrnDenoiser>,
+    pub redimnet: Option<ReDimNetSpeakerVerifier>,
+    pub legacy_speaker: Option<EmbeddingExtractor>,
     pub active_engine: String,
     pub execution_provider: String,
 }
 
 impl AiEngine {
     pub fn load(paths: &AppPaths, settings: &AppSettings) -> Result<Self> {
-        let prefer_turbo = settings.engine_mode == "turbo" && paths.has_turbo_models();
-        let (encoder, decoder, tokens, engine_label) = if prefer_turbo {
-            (
-                &paths.whisper_turbo_encoder,
-                &paths.whisper_turbo_decoder,
-                &paths.whisper_turbo_tokens,
-                "turbo".to_string(),
-            )
-        } else if paths.has_gpu_base_models() {
-            (
-                &paths.whisper_gpu_encoder,
-                &paths.whisper_gpu_decoder,
-                &paths.whisper_gpu_tokens,
-                "base".to_string(),
-            )
-        } else if paths.has_base_models() {
-            (
-                &paths.whisper_base_encoder,
-                &paths.whisper_base_decoder,
-                &paths.whisper_base_tokens,
-                "base".to_string(),
-            )
-        } else {
-            return Err(anyhow!(
-                "ملفات نموذج Whisper غير موجودة في models/whisper-gpu أو models/whisper أو models/whisper-turbo"
-            ));
-        };
+        let mut fastconformer = None;
+        let mut whisper_turbo = None;
+        let mut whisper_fallback = None;
+        let active_engine;
+        let execution_provider = "cpu".to_string();
 
         let cpu_threads = std::thread::available_parallelism()
-            .map(|n| (n.get().min(8) as i32).max(2))
+            .map(|n| (n.get().min(6) as i32).max(2))
             .unwrap_or(4);
 
-        let enc_str = encoder.to_string_lossy();
-        let dec_str = decoder.to_string_lossy();
-        let tok_str = tokens.to_string_lossy();
+        let mode = settings.engine_mode.as_str();
+        let wants_turbo = matches!(mode, "pro_hybrid" | "whisper_turbo");
+        let wants_legacy_whisper = mode == "whisper" && paths.has_base_whisper_models();
 
-        // Try CUDA 12 GPU first (RTX 3050 -> ~120-200ms!), fall back cleanly to multi-threaded CPU
-        let (whisper, execution_provider) = match WhisperRecognizer::new(
-            &enc_str,
-            &dec_str,
-            &tok_str,
-            "ar",
-            "cuda",
-            cpu_threads,
-            100,
-        ) {
-            Ok(rec) => (rec, "cuda".to_string()),
-            Err(cuda_err) => {
-                eprintln!("[AI] CUDA init unavailable ({cuda_err}), falling back to CPU");
+        // Load FastConformer-CTC INT8 (instant streaming + Prefix Beam Search) for fastconformer, pro_hybrid, and whisper_turbo partial previews
+        if !wants_legacy_whisper && paths.has_fastconformer_models() {
+            let fc = FastConformerEngine::load(paths)?;
+            eprintln!(
+                "[AI] Level-1 Arabic FastConformer-CTC INT8 (Beam Search + Hotwords) loaded on CPU ({} threads)",
+                fc.num_threads
+            );
+            fastconformer = Some(fc);
+        }
+
+        // Load Level-2 Whisper Large-v3-Turbo (809M INT8, 128-mel) when requested & available on disk
+        if wants_turbo && paths.has_turbo_whisper_models() {
+            match WhisperRecognizer::new(
+                &paths.whisper_turbo_encoder.to_string_lossy(),
+                &paths.whisper_turbo_decoder.to_string_lossy(),
+                &paths.whisper_turbo_tokens.to_string_lossy(),
+                "ar",
+                "cpu",
+                cpu_threads,
+                100,
+                128,
+            ) {
+                Ok(turbo) => {
+                    eprintln!(
+                        "[AI] Level-2 Whisper Large-v3-Turbo INT8 (809M, 128-mel) loaded on CPU ({cpu_threads} threads)"
+                    );
+                    whisper_turbo = Some(turbo);
+                }
+                Err(err) => {
+                    eprintln!("[AI] Whisper Large-v3-Turbo load failed ({err}), falling back to FastConformer");
+                }
+            }
+        }
+
+        if wants_legacy_whisper || (fastconformer.is_none() && whisper_turbo.is_none()) {
+            if paths.has_base_whisper_models() {
                 let rec = WhisperRecognizer::new(
-                    &enc_str,
-                    &dec_str,
-                    &tok_str,
+                    &paths.whisper_base_encoder.to_string_lossy(),
+                    &paths.whisper_base_decoder.to_string_lossy(),
+                    &paths.whisper_base_tokens.to_string_lossy(),
                     "ar",
                     "cpu",
                     cpu_threads,
                     100,
+                    80,
                 )?;
-                (rec, "cpu".to_string())
+                whisper_fallback = Some(rec);
+                active_engine = "whisper".to_string();
+            } else {
+                return Err(anyhow!(
+                    "ملفات نماذج التعرف الصوتي غير موجودة في مجلد models/"
+                ));
             }
-        };
-
-        let speaker = if paths.speaker_model.exists() {
-            EmbeddingExtractor::new(&paths.speaker_model.to_string_lossy(), 2).ok()
+        } else if mode == "whisper_turbo" && whisper_turbo.is_some() {
+            active_engine = "whisper_turbo".to_string();
+        } else if mode == "pro_hybrid" && whisper_turbo.is_some() && fastconformer.is_some() {
+            active_engine = "pro_hybrid".to_string();
+        } else if fastconformer.is_some() {
+            active_engine = "fastconformer".to_string();
         } else {
-            None
-        };
+            active_engine = "whisper_turbo".to_string();
+        }
 
-        let classifier = if paths.has_classifier_models() {
-            match DhikrClassifier::load(paths) {
-                Ok(clf) => {
-                    eprintln!(
-                        "[AI] Closed-set acoustic dhikr classifier loaded (provider={})",
-                        clf.provider
-                    );
-                    Some(clf)
+        let denoiser = if paths.gtcrn_model.exists() {
+            match GtcrnDenoiser::new(&paths.gtcrn_model.to_string_lossy(), 1) {
+                Ok(d) => {
+                    eprintln!("[AI] GTCRN real-time speech denoiser loaded (CPU)");
+                    Some(d)
                 }
                 Err(err) => {
-                    eprintln!("[AI] Closed-set classifier unavailable ({err}), using Whisper only");
+                    eprintln!("[AI] GTCRN denoiser unavailable: {err}");
                     None
                 }
             }
@@ -103,58 +113,181 @@ impl AiEngine {
             None
         };
 
+        let redimnet = if paths.has_redimnet_model() {
+            match ReDimNetSpeakerVerifier::load(paths) {
+                Ok(sv) => {
+                    eprintln!("[AI] ReDimNet2-B3 speaker verification loaded (CPU)");
+                    Some(sv)
+                }
+                Err(err) => {
+                    eprintln!("[AI] ReDimNet2 unavailable ({err}), falling back to CAM++");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let legacy_speaker = if redimnet.is_none() && paths.speaker_model.exists() {
+            EmbeddingExtractor::new(&paths.speaker_model.to_string_lossy(), 2).ok()
+        } else {
+            None
+        };
+
         Ok(Self {
-            whisper,
-            classifier,
-            speaker,
-            active_engine: engine_label,
+            fastconformer,
+            whisper_turbo,
+            whisper_fallback,
+            denoiser,
+            redimnet,
+            legacy_speaker,
+            active_engine,
             execution_provider,
         })
     }
 
-    pub fn transcribe(&mut self, samples_16k: &[f32]) -> (String, u64) {
-        let start = Instant::now();
-        let text = self.whisper.transcribe(16000, samples_16k);
-        let elapsed_ms = start.elapsed().as_millis() as u64;
-        (text, elapsed_ms)
+    /// Preprocesses audio with 80Hz High-Pass + Whisper-lifting AGC + optional GTCRN denoising.
+    pub fn enhance_audio(&mut self, samples_16k: &[f32], use_denoiser: bool) -> Vec<f32> {
+        let pre = preprocess_audio_for_speech(samples_16k);
+        if use_denoiser {
+            if let Some(den) = self.denoiser.as_mut() {
+                return den.denoise(&pre);
+            }
+        }
+        pre
     }
 
-    pub fn classify_dhikr(&mut self, samples_16k: &[f32]) -> Option<ClassificationResult> {
-        let clf = self.classifier.as_mut()?;
-        clf.classify(samples_16k).ok()
+    /// Primary instant recognition via FastConformer-CTC with CTC Prefix Beam Search & Hotword Boosting.
+    pub fn transcribe_universal(
+        &mut self,
+        clean_samples_16k: &[f32],
+        hotwords: &[String],
+    ) -> FastConformerResult {
+        if let Some(fc) = self.fastconformer.as_mut() {
+            if let Ok(res) = fc.transcribe_with_hotwords(clean_samples_16k, hotwords) {
+                return res;
+            }
+        }
+        if let Some((text, latency_ms)) = self.transcribe_turbo_verifier(clean_samples_16k) {
+            return FastConformerResult {
+                text,
+                mean_confidence: 0.90,
+                latency_ms,
+                frames: 0,
+                vocab_size: 0,
+                log_probs: Vec::new(),
+                greedy_avg_lp: -0.3,
+            };
+        }
+        if let Some(w) = self.whisper_fallback.as_mut() {
+            let t0 = std::time::Instant::now();
+            let text = w.transcribe(16000, clean_samples_16k);
+            return FastConformerResult {
+                text,
+                mean_confidence: 0.85,
+                latency_ms: t0.elapsed().as_millis() as u64,
+                frames: 0,
+                vocab_size: 0,
+                log_probs: Vec::new(),
+                greedy_avg_lp: -0.5,
+            };
+        }
+        FastConformerResult {
+            text: String::new(),
+            mean_confidence: 0.0,
+            latency_ms: 0,
+            frames: 0,
+            vocab_size: 0,
+            log_probs: Vec::new(),
+            greedy_avg_lp: -10.0,
+        }
     }
 
-    pub fn extract_dhikr_prototype(&mut self, samples_16k: &[f32]) -> Option<Vec<f32>> {
-        let clf = self.classifier.as_mut()?;
-        clf.extract_prototype_embedding(samples_16k).ok()
+    /// Level-2 Deep Arabic Language Model verifier using Whisper Large-v3-Turbo (809M INT8, 128-mel).
+    pub fn transcribe_turbo_verifier(&mut self, clean_samples_16k: &[f32]) -> Option<(String, u64)> {
+        let turbo = self.whisper_turbo.as_mut()?;
+        let t0 = std::time::Instant::now();
+        let text = turbo.transcribe(16000, clean_samples_16k);
+        Some((text, t0.elapsed().as_millis() as u64))
     }
 
-    pub fn classifier_knows_key(&self, key: &str) -> bool {
-        self.classifier
+    pub fn has_turbo_verifier(&self) -> bool {
+        self.whisper_turbo.is_some()
+    }
+
+    pub fn score_phrase_ctc_llr(&self, res: &FastConformerResult, phrase: &str) -> f32 {
+        self.fastconformer
             .as_ref()
-            .map(|c| c.knows_dhikr_key(key))
-            .unwrap_or(false)
+            .map(|fc| fc.score_phrase_ctc_llr(res, phrase))
+            .unwrap_or(-10.0)
     }
 
-    pub fn extract_embedding(&mut self, samples_16k: &[f32]) -> Option<Vec<f32>> {
-        let extractor = self.speaker.as_mut()?;
+    pub fn extract_speaker_embedding(&mut self, samples_16k: &[f32]) -> Option<Vec<f32>> {
+        if let Some(sv) = self.redimnet.as_mut() {
+            return sv.extract_embedding(samples_16k);
+        }
+        let extractor = self.legacy_speaker.as_mut()?;
         let mut emb = extractor.compute(samples_16k, 16000)?;
         l2_normalize_in_place(&mut emb);
         Some(emb)
     }
+
+    pub fn verify_speaker_prototypes(
+        &self,
+        utterance_emb: &[f32],
+        prototypes: &[Vec<f32>],
+    ) -> (f32, f32) {
+        if let Some(sv) = self.redimnet.as_ref() {
+            return sv.verify_against_prototypes(utterance_emb, prototypes);
+        }
+        let best = prototypes
+            .iter()
+            .filter(|p| p.len() == utterance_emb.len())
+            .map(|p| cosine_similarity(utterance_emb, p))
+            .fold(0.0f32, f32::max);
+        (best, 0.0)
+    }
+
+    pub fn speaker_embedding_dim(&self) -> usize {
+        if self.redimnet.is_some() {
+            192
+        } else {
+            512
+        }
+    }
 }
 
-pub fn build_silero_vad(paths: &AppPaths, settings: &AppSettings) -> Result<SileroVad> {
+pub fn build_vad(paths: &AppPaths, settings: &AppSettings) -> Result<SileroVad> {
+    let min_silence = (settings.vad_min_silence_ms.clamp(120, 1000) as f32) / 1000.0;
+    let thr = settings.vad_threshold.clamp(0.15, 0.85);
+
+    if paths.ten_vad_model.exists() {
+        match SileroVad::new_ten_vad(
+            &paths.ten_vad_model.to_string_lossy(),
+            thr,
+            min_silence,
+            0.16,
+            10.0,
+            30.0,
+        ) {
+            Ok(vad) => {
+                eprintln!("[AUDIO] TEN-VAD active (16ms ultra-low-latency frames)");
+                return Ok(vad);
+            }
+            Err(err) => {
+                eprintln!("[AUDIO] TEN-VAD fallback to Silero VAD: {err}");
+            }
+        }
+    }
+
     if !paths.vad_model.exists() {
         return Err(anyhow!(
-            "ملف Silero VAD غير موجود: {}",
-            paths.vad_model.display()
+            "ملف VAD غير موجود في models/vad (ten-vad.onnx أو silero_vad.onnx)"
         ));
     }
-    let min_silence = (settings.vad_min_silence_ms.clamp(120, 1000) as f32) / 1000.0;
     SileroVad::new(
         &paths.vad_model.to_string_lossy(),
-        settings.vad_threshold.clamp(0.10, 0.85),
+        thr,
         min_silence,
         0.18,
         12.0,
@@ -190,4 +323,62 @@ pub fn compute_rms(samples: &[f32]) -> f32 {
     }
     let sum_sq: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
     (sum_sq / samples.len() as f64).sqrt() as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::Path;
+
+    fn read_pcm16_wav(path: &Path) -> Vec<f32> {
+        let bytes = fs::read(path).expect("read wav");
+        let mut pos = 12usize;
+        while pos + 8 <= bytes.len() {
+            let chunk_id = &bytes[pos..pos + 4];
+            let chunk_size = u32::from_le_bytes([
+                bytes[pos + 4],
+                bytes[pos + 5],
+                bytes[pos + 6],
+                bytes[pos + 7],
+            ]) as usize;
+            if chunk_id == b"data" {
+                let data = &bytes[pos + 8..(pos + 8 + chunk_size).min(bytes.len())];
+                return data
+                    .chunks_exact(2)
+                    .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+                    .collect();
+            }
+            pos += 8 + chunk_size + (chunk_size % 2);
+        }
+        Vec::new()
+    }
+
+    #[test]
+    fn pro_hybrid_whisper_turbo_verifies_arabic_on_cpu() {
+        let paths = AppPaths::discover();
+        if !paths.has_turbo_whisper_models() || !paths.has_fastconformer_models() {
+            return;
+        }
+        let mut settings = AppSettings::default();
+        settings.engine_mode = "pro_hybrid".to_string();
+        let mut eng = AiEngine::load(&paths, &settings).expect("load pro_hybrid AiEngine");
+        assert_eq!(eng.active_engine, "pro_hybrid");
+        assert!(eng.has_turbo_verifier());
+
+        let clip = paths
+            .project_root
+            .join("training/segments/clips/astaghfirullah_001.wav");
+        if clip.exists() {
+            let wav = eng.enhance_audio(&read_pcm16_wav(&clip), true);
+            let (text, ms) = eng
+                .transcribe_turbo_verifier(&wav)
+                .expect("whisper turbo transcribe");
+            println!("[WHISPER-TURBO-PRO CPU] astaghfirullah_001 => '{text}' ({ms}ms)");
+            assert!(
+                text.contains("أستغفر") || text.contains("استغفر"),
+                "Expected Arabic astaghfirullah from Whisper Large-v3-Turbo, got: '{text}'"
+            );
+        }
+    }
 }

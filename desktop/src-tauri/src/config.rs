@@ -4,92 +4,130 @@ use std::path::{Path, PathBuf};
 pub struct AppPaths {
     pub project_root: PathBuf,
     pub database_path: PathBuf,
+    pub ten_vad_model: PathBuf,
     pub vad_model: PathBuf,
+    pub gtcrn_model: PathBuf,
+    pub fastconformer_model: PathBuf,
+    pub fastconformer_tokens: PathBuf,
+    pub fastconformer_mel_bin: PathBuf,
+    pub redimnet_model: PathBuf,
+    pub imposter_cohort_bin: PathBuf,
     pub speaker_model: PathBuf,
-    pub whisper_gpu_encoder: PathBuf,
-    pub whisper_gpu_decoder: PathBuf,
-    pub whisper_gpu_tokens: PathBuf,
-    pub whisper_base_encoder: PathBuf,
-    pub whisper_base_decoder: PathBuf,
-    pub whisper_base_tokens: PathBuf,
     pub whisper_turbo_encoder: PathBuf,
     pub whisper_turbo_decoder: PathBuf,
     pub whisper_turbo_tokens: PathBuf,
-    pub classifier_model: PathBuf,
-    pub classifier_meta: PathBuf,
-    pub mel_filters_bin: PathBuf,
+    pub whisper_base_encoder: PathBuf,
+    pub whisper_base_decoder: PathBuf,
+    pub whisper_base_tokens: PathBuf,
     pub feedback_dir: PathBuf,
-    pub cudart_bin_dir: PathBuf,
-    pub cuda_lib_dir: PathBuf,
     pub sherpa_lib_dir: PathBuf,
 }
 
 impl AppPaths {
     pub fn discover() -> Self {
         let root = find_project_root();
+        let data_dir = resolve_data_dir(&root);
+
+        let sherpa_cpu = root
+            .join("models")
+            .join("sherpa-cpu")
+            .join("sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts-lib")
+            .join("lib");
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| root.clone());
+        let sherpa_lib_dir = if sherpa_cpu.join("onnxruntime.dll").exists() {
+            sherpa_cpu
+        } else {
+            exe_dir
+        };
+
         Self {
-            database_path: root.join("data").join("tasbeehplus.db"),
+            database_path: data_dir.join("tasbeehplus.db"),
+            ten_vad_model: root.join("models").join("vad").join("ten-vad.onnx"),
             vad_model: root.join("models").join("vad").join("silero_vad.onnx"),
+            gtcrn_model: root.join("models").join("denoiser").join("gtcrn_simple.onnx"),
+            fastconformer_model: root
+                .join("models")
+                .join("fastconformer-ar")
+                .join("model.int8.onnx"),
+            fastconformer_tokens: root
+                .join("models")
+                .join("fastconformer-ar")
+                .join("tokens.txt"),
+            fastconformer_mel_bin: root
+                .join("models")
+                .join("fastconformer-ar")
+                .join("fbank_mel_80.bin"),
+            redimnet_model: root.join("models").join("speaker").join("redimnet2_b3.onnx"),
+            imposter_cohort_bin: root
+                .join("models")
+                .join("speaker")
+                .join("imposter_cohort.bin"),
             speaker_model: root.join("models").join("speaker").join("speaker_campp.onnx"),
-            whisper_gpu_encoder: root.join("models").join("whisper-gpu").join("whisper-encoder.int8.onnx"),
-            whisper_gpu_decoder: root.join("models").join("whisper-gpu").join("whisper-decoder.int8.onnx"),
-            whisper_gpu_tokens: root.join("models").join("whisper-gpu").join("whisper-tokens.txt"),
-            whisper_base_encoder: root.join("models").join("whisper").join("whisper-encoder.int8.onnx"),
-            whisper_base_decoder: root.join("models").join("whisper").join("whisper-decoder.int8.onnx"),
-            whisper_base_tokens: root.join("models").join("whisper").join("whisper-tokens.txt"),
-            whisper_turbo_encoder: root.join("models").join("whisper-turbo").join("turbo-encoder.int8.onnx"),
-            whisper_turbo_decoder: root.join("models").join("whisper-turbo").join("turbo-decoder.int8.onnx"),
-            whisper_turbo_tokens: root.join("models").join("whisper-turbo").join("turbo-tokens.txt"),
-            classifier_model: root.join("models").join("classifier").join("dhikr_classifier.onnx"),
-            classifier_meta: root.join("models").join("classifier").join("classifier_meta.json"),
-            mel_filters_bin: root.join("models").join("classifier").join("mel_filters_80.bin"),
+            whisper_turbo_encoder: root
+                .join("models")
+                .join("whisper-turbo")
+                .join("turbo-encoder.int8.onnx"),
+            whisper_turbo_decoder: root
+                .join("models")
+                .join("whisper-turbo")
+                .join("turbo-decoder.int8.onnx"),
+            whisper_turbo_tokens: root
+                .join("models")
+                .join("whisper-turbo")
+                .join("turbo-tokens.txt"),
+            whisper_base_encoder: root
+                .join("models")
+                .join("whisper")
+                .join("whisper-encoder.int8.onnx"),
+            whisper_base_decoder: root
+                .join("models")
+                .join("whisper")
+                .join("whisper-decoder.int8.onnx"),
+            whisper_base_tokens: root
+                .join("models")
+                .join("whisper")
+                .join("whisper-tokens.txt"),
             feedback_dir: root.join("training").join("feedback"),
-            cudart_bin_dir: root
-                .join("models")
-                .join("cuda12-runtime")
-                .join("nvidia")
-                .join("cuda_runtime")
-                .join("bin"),
-            sherpa_lib_dir: root
-                .join("models")
-                .join("sherpa-cuda12")
-                .join("sherpa-onnx-v2.0.4-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda")
-                .join("lib"),
-            cuda_lib_dir: root
-                .join("training")
-                .join(".venv")
-                .join("Lib")
-                .join("site-packages")
-                .join("torch")
-                .join("lib"),
+            sherpa_lib_dir,
             project_root: root,
         }
     }
 
-    pub fn has_gpu_base_models(&self) -> bool {
-        self.whisper_gpu_encoder.exists()
-            && self.whisper_gpu_decoder.exists()
-            && self.whisper_gpu_tokens.exists()
+    pub fn has_fastconformer_models(&self) -> bool {
+        self.fastconformer_model.exists()
+            && self.fastconformer_tokens.exists()
+            && self.fastconformer_mel_bin.exists()
     }
 
-    pub fn has_turbo_models(&self) -> bool {
+    pub fn has_redimnet_model(&self) -> bool {
+        self.redimnet_model.exists()
+    }
+
+    pub fn has_turbo_whisper_models(&self) -> bool {
         self.whisper_turbo_encoder.exists()
             && self.whisper_turbo_decoder.exists()
             && self.whisper_turbo_tokens.exists()
     }
 
-    pub fn has_base_models(&self) -> bool {
+    pub fn has_base_whisper_models(&self) -> bool {
         self.whisper_base_encoder.exists()
             && self.whisper_base_decoder.exists()
             && self.whisper_base_tokens.exists()
     }
+}
 
-    pub fn has_classifier_models(&self) -> bool {
-        self.classifier_model.exists()
-            && self.classifier_meta.exists()
-            && self.mel_filters_bin.exists()
-            && (self.whisper_gpu_encoder.exists() || self.whisper_base_encoder.exists())
+fn resolve_data_dir(root: &Path) -> PathBuf {
+    let local_data = root.join("data");
+    if local_data.exists() || root.join("training").exists() {
+        return local_data;
     }
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local_app).join("TasbeehPlus").join("data");
+    }
+    local_data
 }
 
 fn find_project_root() -> PathBuf {
@@ -100,6 +138,24 @@ fn find_project_root() -> PathBuf {
         }
     }
 
+    // 1. Portable / Installed exe directory (for any end-user Windows PC!)
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            if parent.join("models").exists() {
+                return parent.to_path_buf();
+            }
+        }
+    }
+
+    // 2. Standard per-user %LOCALAPPDATA%\TasbeehPlus directory
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let app_dir = PathBuf::from(local_app).join("TasbeehPlus");
+        if app_dir.join("models").exists() {
+            return app_dir;
+        }
+    }
+
+    // 3. Development workspace ancestor discovery
     let mut search_starts = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
         search_starts.push(cwd);
@@ -113,10 +169,7 @@ fn find_project_root() -> PathBuf {
     for start in search_starts {
         let mut cur: Option<&Path> = Some(start.as_path());
         while let Some(dir) = cur {
-            if dir.join("models").exists() && dir.join("data").exists() {
-                return dir.to_path_buf();
-            }
-            if dir.join("models").exists() && dir.join("training").exists() {
+            if dir.join("models").exists() && (dir.join("data").exists() || dir.join("training").exists()) {
                 return dir.to_path_buf();
             }
             cur = dir.parent();

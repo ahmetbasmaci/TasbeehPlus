@@ -7,6 +7,7 @@ import type {
   AudioDeviceInfo,
   CelebrationPayload,
   DashboardSnapshot,
+  HudSettings,
   PipelineStatus,
   RecognitionEvent,
   ReminderPayload,
@@ -36,6 +37,7 @@ interface TasbeehState {
   refreshMicrophones: () => Promise<void>;
   setAudioLevel: (level: number) => void;
   setStatus: (status: PipelineStatus) => void;
+  setSettings: (settings: AppSettings) => void;
   pushRecognition: (ev: RecognitionEvent) => void;
   setEnrollProgress: (progress: number) => void;
   setDhikrEnrollProgress: (payload: { dhikrId: number; progress: number }) => void;
@@ -49,7 +51,9 @@ interface TasbeehState {
   createWird: (phrase: string, dailyTarget: number, targetDays: number, celebrationEnabled: boolean) => Promise<void>;
   deleteWird: (goalId: number) => Promise<void>;
   saveSettings: (next: AppSettings) => Promise<void>;
-  startVoiceEnrollment: () => Promise<void>;
+  updateHudSettings: (hud: HudSettings) => Promise<void>;
+  toggleHud: () => Promise<void>;
+  startVoiceEnrollment: (mode?: 'normal' | 'whisper') => Promise<void>;
   clearVoiceProfile: () => Promise<void>;
   reportFalsePositive: (clipId: number) => Promise<void>;
   reportMissedDhikr: (clipId: number, dhikrId: number) => Promise<void>;
@@ -62,8 +66,8 @@ const DEFAULT_STATUS: PipelineStatus = {
   isPaused: false,
   modelsReady: false,
   hasVoiceProfile: false,
-  activeEngine: 'turbo',
-  executionProvider: 'cuda',
+  activeEngine: 'fastconformer',
+  executionProvider: 'cpu',
   lastLatencyMs: 0,
   statusMessage: APP_STRINGS.status.initializing,
 };
@@ -88,17 +92,23 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
   errorMessage: null,
 
   hydrate: async () => {
-    try {
-      const [snapshot, status, settings, microphones] = await Promise.all([
-        tauriBridge.getDashboardSnapshot(),
-        tauriBridge.getPipelineStatus(),
-        tauriBridge.getSettings(),
-        tauriBridge.listMicrophones(),
-      ]);
-      set({ snapshot, status, settings, microphones, errorMessage: null });
-    } catch (err) {
-      set({ errorMessage: String(err) });
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const [snapshot, status, settings, microphones] = await Promise.all([
+          tauriBridge.getDashboardSnapshot(),
+          tauriBridge.getPipelineStatus(),
+          tauriBridge.getSettings(),
+          tauriBridge.listMicrophones(),
+        ]);
+        set({ snapshot, status, settings, microphones, errorMessage: null });
+        return;
+      } catch (err) {
+        lastErr = err;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
     }
+    set({ errorMessage: String(lastErr) });
   },
 
   refreshSnapshot: async () => {
@@ -122,6 +132,8 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
   setAudioLevel: (audioLevel) => set({ audioLevel }),
 
   setStatus: (status) => set({ status }),
+
+  setSettings: (settings) => set({ settings }),
 
   pushRecognition: (ev) => {
     set((state) => {
@@ -214,10 +226,24 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
     set({ settings: next, status });
   },
 
-  startVoiceEnrollment: async () => {
+  updateHudSettings: async (hud) => {
+    const updated = await tauriBridge.updateHudSettings(hud);
+    set({ settings: updated });
+  },
+
+  toggleHud: async () => {
+    const updated = await tauriBridge.toggleHud();
+    set({ settings: updated });
+  },
+
+  startVoiceEnrollment: async (mode = 'normal') => {
     set({ isEnrolling: true, enrollProgress: 0, errorMessage: null });
     try {
-      const status = await tauriBridge.enrollVoiceProfile(UI_LIMITS.VOICE_ENROLL_SECONDS);
+      const secs =
+        mode === 'whisper'
+          ? UI_LIMITS.WHISPER_ENROLL_SECONDS
+          : UI_LIMITS.VOICE_ENROLL_SECONDS;
+      const status = await tauriBridge.enrollVoiceProfile(secs, mode);
       const snapshot = await tauriBridge.getDashboardSnapshot();
       set({ status, snapshot, isEnrolling: false, enrollProgress: 1 });
     } catch (err) {

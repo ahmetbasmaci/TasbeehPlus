@@ -285,6 +285,46 @@ struct SherpaOnnxSpeakerEmbeddingExtractorConfig {
     provider: *const c_char,
 }
 
+#[repr(C)]
+struct SherpaOnnxOfflineSpeechDenoiserGtcrnModelConfig {
+    model: *const c_char,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineSpeechDenoiserDpdfNetModelConfig {
+    model: *const c_char,
+    attenuation_limit_db: c_float,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineSpeechDenoiserVoxLockModelConfig {
+    enroll_model: *const c_char,
+    chunk_model: *const c_char,
+    voice_sample: *const c_char,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineSpeechDenoiserModelConfig {
+    gtcrn: SherpaOnnxOfflineSpeechDenoiserGtcrnModelConfig,
+    num_threads: i32,
+    debug: i32,
+    provider: *const c_char,
+    dpdfnet: SherpaOnnxOfflineSpeechDenoiserDpdfNetModelConfig,
+    voxlock: SherpaOnnxOfflineSpeechDenoiserVoxLockModelConfig,
+}
+
+#[repr(C)]
+struct SherpaOnnxOfflineSpeechDenoiserConfig {
+    model: SherpaOnnxOfflineSpeechDenoiserModelConfig,
+}
+
+#[repr(C)]
+struct SherpaOnnxDenoisedAudio {
+    samples: *const c_float,
+    n: i32,
+    sample_rate: i32,
+}
+
 #[link(name = "sherpa-onnx-c-api")]
 extern "C" {
     fn SherpaOnnxCreateOfflineRecognizer(
@@ -344,6 +384,18 @@ extern "C" {
         stream: *const c_void,
     ) -> *const c_float;
     fn SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding(v: *const c_float);
+
+    fn SherpaOnnxCreateOfflineSpeechDenoiser(
+        config: *const SherpaOnnxOfflineSpeechDenoiserConfig,
+    ) -> *const c_void;
+    fn SherpaOnnxDestroyOfflineSpeechDenoiser(sd: *const c_void);
+    fn SherpaOnnxOfflineSpeechDenoiserRun(
+        sd: *const c_void,
+        samples: *const c_float,
+        n: i32,
+        sample_rate: i32,
+    ) -> *const SherpaOnnxDenoisedAudio;
+    fn SherpaOnnxDestroyDenoisedAudio(p: *const SherpaOnnxDenoisedAudio);
 }
 
 fn to_cstring(s: &str) -> CString {
@@ -370,6 +422,7 @@ impl WhisperRecognizer {
         provider: &str,
         num_threads: i32,
         tail_paddings: i32,
+        feature_dim: i32,
     ) -> Result<Self> {
         let c_enc = to_cstring(encoder);
         let c_dec = to_cstring(decoder);
@@ -381,7 +434,7 @@ impl WhisperRecognizer {
 
         let mut cfg: SherpaOnnxOfflineRecognizerConfig = unsafe { mem::zeroed() };
         cfg.feat_config.sample_rate = 16000;
-        cfg.feat_config.feature_dim = 80;
+        cfg.feat_config.feature_dim = feature_dim;
         cfg.model_config.whisper.encoder = c_enc.as_ptr();
         cfg.model_config.whisper.decoder = c_dec.as_ptr();
         cfg.model_config.whisper.language = c_lang.as_ptr();
@@ -447,6 +500,8 @@ pub struct VadSpeechSegment {
 
 pub struct SileroVad {
     ptr: *const c_void,
+    window_size: usize,
+    pub kind: &'static str,
 }
 
 unsafe impl Send for SileroVad {}
@@ -480,7 +535,51 @@ impl SileroVad {
         if ptr.is_null() {
             return Err(anyhow!("SherpaOnnxCreateVoiceActivityDetector returned null"));
         }
-        Ok(Self { ptr })
+        Ok(Self {
+            ptr,
+            window_size: 512,
+            kind: "silero-vad",
+        })
+    }
+
+    pub fn new_ten_vad(
+        model: &str,
+        threshold: f32,
+        min_silence_duration: f32,
+        min_speech_duration: f32,
+        max_speech_duration: f32,
+        buffer_seconds: f32,
+    ) -> Result<Self> {
+        let c_model = to_cstring(model);
+        let c_prov = to_cstring("cpu");
+
+        let mut cfg: SherpaOnnxVadModelConfig = unsafe { mem::zeroed() };
+        cfg.ten_vad.model = c_model.as_ptr();
+        cfg.ten_vad.threshold = threshold;
+        cfg.ten_vad.min_silence_duration = min_silence_duration;
+        cfg.ten_vad.min_speech_duration = min_speech_duration;
+        cfg.ten_vad.window_size = 256; // 16ms frames for ultra-fast speech boundary detection
+        cfg.ten_vad.max_speech_duration = max_speech_duration;
+        cfg.sample_rate = 16000;
+        cfg.num_threads = 1;
+        cfg.provider = c_prov.as_ptr();
+        cfg.debug = 0;
+
+        let ptr = unsafe { SherpaOnnxCreateVoiceActivityDetector(&cfg, buffer_seconds) };
+        if ptr.is_null() {
+            return Err(anyhow!(
+                "SherpaOnnxCreateVoiceActivityDetector (TEN-VAD) returned null"
+            ));
+        }
+        Ok(Self {
+            ptr,
+            window_size: 256,
+            kind: "ten-vad",
+        })
+    }
+
+    pub fn window_size(&self) -> usize {
+        self.window_size
     }
 
     pub fn accept_waveform(&mut self, samples: &[f32]) {
@@ -600,6 +699,62 @@ impl Drop for EmbeddingExtractor {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
             unsafe { SherpaOnnxDestroySpeakerEmbeddingExtractor(self.ptr) };
+        }
+    }
+}
+
+pub struct GtcrnDenoiser {
+    ptr: *const c_void,
+}
+
+unsafe impl Send for GtcrnDenoiser {}
+unsafe impl Sync for GtcrnDenoiser {}
+
+impl GtcrnDenoiser {
+    pub fn new(model: &str, num_threads: i32) -> Result<Self> {
+        let c_model = to_cstring(model);
+        let c_prov = to_cstring("cpu");
+        let mut cfg: SherpaOnnxOfflineSpeechDenoiserConfig = unsafe { mem::zeroed() };
+        cfg.model.gtcrn.model = c_model.as_ptr();
+        cfg.model.num_threads = num_threads;
+        cfg.model.debug = 0;
+        cfg.model.provider = c_prov.as_ptr();
+
+        let ptr = unsafe { SherpaOnnxCreateOfflineSpeechDenoiser(&cfg) };
+        if ptr.is_null() {
+            return Err(anyhow!("SherpaOnnxCreateOfflineSpeechDenoiser returned null"));
+        }
+        Ok(Self { ptr })
+    }
+
+    pub fn denoise(&mut self, samples_16k: &[f32]) -> Vec<f32> {
+        if samples_16k.len() < 512 {
+            return samples_16k.to_vec();
+        }
+        unsafe {
+            let res = SherpaOnnxOfflineSpeechDenoiserRun(
+                self.ptr,
+                samples_16k.as_ptr(),
+                samples_16k.len() as i32,
+                16000,
+            );
+            if res.is_null() || (*res).samples.is_null() || (*res).n <= 0 {
+                if !res.is_null() {
+                    SherpaOnnxDestroyDenoisedAudio(res);
+                }
+                return samples_16k.to_vec();
+            }
+            let out = std::slice::from_raw_parts((*res).samples, (*res).n as usize).to_vec();
+            SherpaOnnxDestroyDenoisedAudio(res);
+            out
+        }
+    }
+}
+
+impl Drop for GtcrnDenoiser {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { SherpaOnnxDestroyOfflineSpeechDenoiser(self.ptr) };
         }
     }
 }

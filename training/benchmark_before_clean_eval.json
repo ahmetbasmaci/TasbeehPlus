@@ -1,0 +1,380 @@
+{
+  "tag": "before_clean_eval",
+  "model": "models/fastconformer-ar/pretrained.int8.onnx",
+  "asr": {
+    "core_clean": {
+      "suite": "Core Held-Out",
+      "condition": "clean",
+      "tp": 33,
+      "fn": 2,
+      "wrong": 0,
+      "fp": 1,
+      "tn": 119,
+      "recall_pct": 94.29,
+      "precision_pct": 97.06,
+      "fpr_pct": 0.83,
+      "fp_per_hour": 9.78,
+      "avg_cpu_ms": 631.9,
+      "cpu_rtf": 0.207,
+      "sample_errors": [
+        [
+          "FN",
+          "alhamdulillah",
+          null,
+          "الحمدل الحمدل",
+          0.826,
+          "training/external_data/tts_dhikr/alhamdulillah_val_15a20dc781.wav"
+        ],
+        [
+          "FN",
+          "alhamdulillah",
+          null,
+          "الحمدل",
+          0.82,
+          "training/external_data/tts_dhikr/alhamdulillah_val_aa6ffcea47.wav"
+        ],
+        [
+          "FP",
+          "silence_or_noise",
+          "allahuakbar",
+          "الله أكبر.",
+          0.999,
+          "training/segments/clips/allahuakbar_noise_000.wav"
+        ]
+      ]
+    },
+    "zeroshot_clean": {
+      "suite": "ZERO-SHOT Unseen",
+      "condition": "clean",
+      "tp": 45,
+      "fn": 3,
+      "wrong": 16,
+      "fp": 0,
+      "tn": 60,
+      "recall_pct": 70.31,
+      "precision_pct": 73.77,
+      "fpr_pct": 0.0,
+      "fp_per_hour": 0.0,
+      "avg_cpu_ms": 596.1,
+      "cpu_rtf": 0.188,
+      "sample_errors": [
+        [
+          "FN",
+          "ya_hayyu_ya_qayyum",
+          null,
+          "يا خيّ يا أي بررفمتك استستغيث بس لفليشي كله",
+          0.79,
+          "training/zeroshot_eval/zs_ya_hayyu_ya_qayyum_067bcb0464.wav"
+        ],
+        [
+          "FN",
+          "ya_hayyu_ya_qayyum",
+          null,
+          "يا حي يوم بافمتك استغيث بس لفل ليش إني كلها.",
+          0.787,
+          "training/zeroshot_eval/zs_ya_hayyu_ya_qayyum_31911c0571.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمده سبحان الله العظيم",
+          0.941,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_bf676cd2bd.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمده. سبحان الله العظيم",
+          0.981,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_e096cac748.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمده. سبحان الله العظيم",
+          0.945,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_39f47488f0.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمدي سبحان الله العظيم",
+          0.993,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_c21355b471.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمده. سبحان الله العظيم",
+          0.995,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_184617e756.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمده سبحان الله العظيم",
+          0.994,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_f4b4ea9102.wav"
+        ]
+      ]
+    },
+    "core_whisper": {
+      "suite": "Core Held-Out",
+      "condition": "whisper",
+      "tp": 35,
+      "fn": 0,
+      "wrong": 0,
+      "fp": 0,
+      "tn": 120,
+      "recall_pct": 100.0,
+      "precision_pct": 100.0,
+      "fpr_pct": 0.0,
+      "fp_per_hour": 0.0,
+      "avg_cpu_ms": 593.3,
+      "cpu_rtf": 0.194,
+      "sample_errors": []
+    },
+    "zeroshot_whisper": {
+      "suite": "ZERO-SHOT Unseen",
+      "condition": "whisper",
+      "tp": 45,
+      "fn": 4,
+      "wrong": 15,
+      "fp": 0,
+      "tn": 60,
+      "recall_pct": 70.31,
+      "precision_pct": 75.0,
+      "fpr_pct": 0.0,
+      "fp_per_hour": 0.0,
+      "avg_cpu_ms": 579.6,
+      "cpu_rtf": 0.183,
+      "sample_errors": [
+        [
+          "FN",
+          "hasbunallah",
+          null,
+          "فسِدنا لا ونعم الوكيل فسِدنا لا ونعم الوكيل.",
+          0.912,
+          "training/zeroshot_eval/zs_hasbunallah_302145a85c.wav"
+        ],
+        [
+          "FN",
+          "ya_hayyu_ya_qayyum",
+          null,
+          "يا ث أي يوم بررفنتك استغيث بس لش ليش آ كله",
+          0.828,
+          "training/zeroshot_eval/zs_ya_hayyu_ya_qayyum_067bcb0464.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمده سبحان الله العظيم",
+          0.961,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_bf676cd2bd.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحانان الله وبحمدهسب سبحانان الله العظيم",
+          0.91,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_e096cac748.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحانان الله وبحمده.سب سبحان الله العظيم",
+          0.901,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_39f47488f0.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمدي سبحان الله العظيم",
+          0.992,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_c21355b471.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمده. سبحان الله العظيم",
+          0.951,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_184617e756.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمدي سبحان الله العظيم",
+          0.976,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_f4b4ea9102.wav"
+        ]
+      ]
+    },
+    "core_bluetooth": {
+      "suite": "Core Held-Out",
+      "condition": "bluetooth",
+      "tp": 30,
+      "fn": 5,
+      "wrong": 0,
+      "fp": 2,
+      "tn": 118,
+      "recall_pct": 85.71,
+      "precision_pct": 93.75,
+      "fpr_pct": 1.67,
+      "fp_per_hour": 19.56,
+      "avg_cpu_ms": 541.4,
+      "cpu_rtf": 0.177,
+      "sample_errors": [
+        [
+          "FN",
+          "alhamdulillah",
+          null,
+          "الحمدل",
+          0.9,
+          "training/external_data/tts_dhikr/alhamdulillah_val_176d4274fa.wav"
+        ],
+        [
+          "FN",
+          "alhamdulillah",
+          null,
+          "الحمد. الحمدل",
+          0.918,
+          "training/external_data/tts_dhikr/alhamdulillah_val_15a20dc781.wav"
+        ],
+        [
+          "FN",
+          "astaghfirullah",
+          null,
+          "تغفر تغفر الله.",
+          0.786,
+          "training/external_data/tts_dhikr/astaghfirullah_val_0c4e000175.wav"
+        ],
+        [
+          "FN",
+          "alhamdulillah",
+          null,
+          "الحمدل",
+          0.827,
+          "training/external_data/tts_dhikr/alhamdulillah_val_aa6ffcea47.wav"
+        ],
+        [
+          "FN",
+          "astaghfirullah",
+          null,
+          "التكفر لا؟ التكفر لا",
+          0.782,
+          "training/external_data/tts_dhikr/astaghfirullah_val_84b686419e.wav"
+        ],
+        [
+          "FP",
+          "general_arabic",
+          "alhamdulillah",
+          "الحمد الله هديك",
+          0.677,
+          "training/external_data/general_arabic/sada22_004075.wav"
+        ],
+        [
+          "FP",
+          "silence_or_noise",
+          "allahuakbar",
+          "الله أكبر.",
+          0.937,
+          "training/segments/clips/allahuakbar_noise_000.wav"
+        ]
+      ]
+    },
+    "zeroshot_bluetooth": {
+      "suite": "ZERO-SHOT Unseen",
+      "condition": "bluetooth",
+      "tp": 45,
+      "fn": 6,
+      "wrong": 13,
+      "fp": 1,
+      "tn": 59,
+      "recall_pct": 70.31,
+      "precision_pct": 76.27,
+      "fpr_pct": 1.67,
+      "fp_per_hour": 23.3,
+      "avg_cpu_ms": 502.3,
+      "cpu_rtf": 0.159,
+      "sample_errors": [
+        [
+          "FN",
+          "hasbunallah",
+          null,
+          "هكدنا لا ونعم الوكيل هكدنا لا ونعم الوكيل",
+          0.913,
+          "training/zeroshot_eval/zs_hasbunallah_302145a85c.wav"
+        ],
+        [
+          "FN",
+          "hasbunallah",
+          null,
+          "هتدنا لا ونِعم الوكيل فتتدنا لا ونِعم الوكيل.",
+          0.822,
+          "training/zeroshot_eval/zs_hasbunallah_5fc53962fc.wav"
+        ],
+        [
+          "FN",
+          "ya_hayyu_ya_qayyum",
+          null,
+          "يا حي أيوم برحمتك الثغيية",
+          0.872,
+          "training/zeroshot_eval/zs_ya_hayyu_ya_qayyum_59ec4ef716.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمده سبحانان الله العظيم",
+          0.96,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_bf676cd2bd.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "ت سبحانان الله وبحمد اللهه ت سبحان الله العظيم",
+          0.795,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_39f47488f0.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمده سبحان الله العظيم",
+          0.956,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_c21355b471.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمده. سبحان الله العظيم",
+          0.995,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_184617e756.wav"
+        ],
+        [
+          "WRONG",
+          "subhanallah_wabihamdihi",
+          "subhanallah",
+          "سبحان الله وبحمده. سبحان الله العظيم",
+          0.963,
+          "training/zeroshot_eval/zs_subhanallah_wabihamdihi_f4b4ea9102.wav"
+        ]
+      ]
+    }
+  },
+  "speaker_verification": {}
+}

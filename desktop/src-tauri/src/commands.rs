@@ -1,13 +1,14 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio::pipeline::AudioPipeline;
 use crate::domain::{
     AppSettings, AudioDeviceInfo, CelebrationPayload, DashboardSnapshot, FeedbackReportResult,
-    PipelineStatus, ReminderPayload, StatsReport,
+    HudSettings, PipelineStatus, ReminderPayload, StatsReport,
 };
+use crate::hotkey::HotkeyManager;
 use crate::storage::db::Database;
 
 static REMINDER_PREVIEW_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -15,6 +16,14 @@ static REMINDER_PREVIEW_COUNTER: AtomicUsize = AtomicUsize::new(0);
 pub struct AppState {
     pub db: Database,
     pub pipeline: Arc<AudioPipeline>,
+    pub hotkeys: Arc<HotkeyManager>,
+}
+
+fn emit_snapshot_and_sync_hud(app: &AppHandle, db: &Database, snapshot: &DashboardSnapshot) {
+    let _ = app.emit("tasbeeh://snapshot-updated", snapshot);
+    if let Ok(settings) = db.get_settings() {
+        crate::sync_hud_window(app, &settings.hud, snapshot.wirds.len());
+    }
 }
 
 #[tauri::command]
@@ -35,12 +44,178 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 #[tauri::command]
 pub fn save_settings(
     settings: AppSettings,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PipelineStatus, String> {
-    state
+    let prev = state.db.get_settings().unwrap_or_default();
+    if prev.hud.toggle_shortcut != settings.hud.toggle_shortcut {
+        state.hotkeys.update_shortcut(&settings.hud.toggle_shortcut)?;
+    }
+    let hud_clone = settings.hud.clone();
+    let settings_clone = settings.clone();
+    let st = state
         .pipeline
         .apply_settings(settings)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let wird_count = state
+        .db
+        .get_active_wird_dhikrs()
+        .map(|w| w.len())
+        .unwrap_or(0);
+    crate::sync_hud_window(&app, &hud_clone, wird_count);
+    let _ = app.emit("tasbeeh://settings-updated", &settings_clone);
+    Ok(st)
+}
+
+#[tauri::command]
+pub fn update_hud_settings(
+    mut hud: HudSettings,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    hud.opacity = hud.opacity.clamp(0.25, 1.0);
+    let mut settings = state.db.get_settings().map_err(|e| e.to_string())?;
+    if settings.hud.toggle_shortcut != hud.toggle_shortcut {
+        state.hotkeys.update_shortcut(&hud.toggle_shortcut)?;
+    }
+    settings.hud = hud.clone();
+    state
+        .db
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
+    state.pipeline.set_hud_settings(hud.clone());
+    let wird_count = state
+        .db
+        .get_active_wird_dhikrs()
+        .map(|w| w.len())
+        .unwrap_or(0);
+    crate::sync_hud_window(&app, &hud, wird_count);
+    let _ = app.emit("tasbeeh://settings-updated", &settings);
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn toggle_hud(app: AppHandle, state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let mut settings = state.db.get_settings().map_err(|e| e.to_string())?;
+    settings.hud.enabled = !settings.hud.enabled;
+    state
+        .db
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
+    state.pipeline.set_hud_settings(settings.hud.clone());
+    let wird_count = state
+        .db
+        .get_active_wird_dhikrs()
+        .map(|w| w.len())
+        .unwrap_or(0);
+    crate::sync_hud_window(&app, &settings.hud, wird_count);
+    let _ = app.emit("tasbeeh://settings-updated", &settings);
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn toggle_hud_collapse(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    let mut settings = state.db.get_settings().map_err(|e| e.to_string())?;
+    settings.hud.collapsed = !settings.hud.collapsed;
+    state
+        .db
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
+    state.pipeline.set_hud_settings(settings.hud.clone());
+    let wird_count = state
+        .db
+        .get_active_wird_dhikrs()
+        .map(|w| w.len())
+        .unwrap_or(0);
+    crate::sync_hud_window(&app, &settings.hud, wird_count);
+    let _ = app.emit("tasbeeh://settings-updated", &settings);
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn flip_hud_side(app: AppHandle, state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let mut settings = state.db.get_settings().map_err(|e| e.to_string())?;
+    match settings.hud.position.as_str() {
+        "top-left" => settings.hud.position = "top-right".to_string(),
+        "top-right" => settings.hud.position = "top-left".to_string(),
+        "bottom-left" => settings.hud.position = "bottom-right".to_string(),
+        "bottom-right" => settings.hud.position = "bottom-left".to_string(),
+        _ => {
+            if let Some(win) = app.get_webview_window("hud") {
+                if let (Ok(pos), Ok(size), Ok(Some(mon))) =
+                    (win.outer_position(), win.outer_size(), win.primary_monitor())
+                {
+                    let scale = mon.scale_factor();
+                    let area = mon.work_area();
+                    let work_left = area.position.x as f64 / scale;
+                    let work_right = (area.position.x as f64 + area.size.width as f64) / scale;
+                    let mid_x = (work_left + work_right) / 2.0;
+                    let cur_x = pos.x as f64 / scale;
+                    let cur_y = pos.y as f64 / scale;
+                    let win_w = size.width as f64 / scale;
+                    let margin = 16.0;
+                    let next_x = if cur_x + win_w / 2.0 < mid_x {
+                        (work_right - win_w - margin).max(work_left + 8.0)
+                    } else {
+                        work_left + margin
+                    };
+                    settings.hud.position = "custom".to_string();
+                    settings.hud.custom_x = Some(next_x);
+                    settings.hud.custom_y = Some(cur_y);
+                } else {
+                    settings.hud.position = "top-right".to_string();
+                }
+            } else {
+                settings.hud.position = "top-right".to_string();
+            }
+        }
+    }
+    state
+        .db
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
+    state.pipeline.set_hud_settings(settings.hud.clone());
+    let wird_count = state
+        .db
+        .get_active_wird_dhikrs()
+        .map(|w| w.len())
+        .unwrap_or(0);
+    crate::sync_hud_window(&app, &settings.hud, wird_count);
+    let _ = app.emit("tasbeeh://settings-updated", &settings);
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn lock_hud_current_position(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    let mut settings = state.db.get_settings().map_err(|e| e.to_string())?;
+    if let Some(win) = app.get_webview_window("hud") {
+        if let (Ok(pos), Ok(Some(mon))) = (win.outer_position(), win.primary_monitor()) {
+            let scale = mon.scale_factor();
+            settings.hud.position = "custom".to_string();
+            settings.hud.custom_x = Some(pos.x as f64 / scale);
+            settings.hud.custom_y = Some(pos.y as f64 / scale);
+        }
+    }
+    settings.hud.click_through = true;
+    state
+        .db
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
+    state.pipeline.set_hud_settings(settings.hud.clone());
+    let wird_count = state
+        .db
+        .get_active_wird_dhikrs()
+        .map(|w| w.len())
+        .unwrap_or(0);
+    crate::sync_hud_window(&app, &settings.hud, wird_count);
+    let _ = app.emit("tasbeeh://settings-updated", &settings);
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -81,7 +256,9 @@ pub fn increment_dhikr_manual(
     {
         crate::show_celebration_overlay(&app, &cel);
     }
-    state.db.get_dashboard_snapshot().map_err(|e| e.to_string())
+    let snap = state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
+    let _ = app.emit("tasbeeh://snapshot-updated", &snap);
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -90,6 +267,7 @@ pub fn create_wird_goal(
     daily_target: i64,
     target_days: i64,
     celebration_enabled: bool,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<DashboardSnapshot, String> {
     state
@@ -97,12 +275,15 @@ pub fn create_wird_goal(
         .create_wird_goal(&phrase, daily_target, target_days, celebration_enabled)
         .map_err(|e| e.to_string())?;
     state.pipeline.refresh_dhikrs();
-    state.db.get_dashboard_snapshot().map_err(|e| e.to_string())
+    let snap = state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
+    emit_snapshot_and_sync_hud(&app, &state.db, &snap);
+    Ok(snap)
 }
 
 #[tauri::command]
 pub fn delete_wird_goal(
     goal_id: i64,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<DashboardSnapshot, String> {
     state
@@ -110,19 +291,25 @@ pub fn delete_wird_goal(
         .delete_wird_goal(goal_id)
         .map_err(|e| e.to_string())?;
     state.pipeline.refresh_dhikrs();
-    state.db.get_dashboard_snapshot().map_err(|e| e.to_string())
+    let snap = state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
+    emit_snapshot_and_sync_hud(&app, &state.db, &snap);
+    Ok(snap)
 }
 
 #[tauri::command]
 pub async fn enroll_voice_profile(
     duration_secs: u64,
+    mode: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<PipelineStatus, String> {
     let pipeline = Arc::clone(&state.pipeline);
-    tauri::async_runtime::spawn_blocking(move || pipeline.enroll_voice_profile(duration_secs))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+    let append_condition = mode.as_deref() == Some("whisper");
+    tauri::async_runtime::spawn_blocking(move || {
+        pipeline.enroll_voice_profile(duration_secs, append_condition)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -193,12 +380,15 @@ pub fn hide_overlay(app: AppHandle) {
 #[tauri::command]
 pub fn report_false_positive(
     clip_id: u64,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<FeedbackReportResult, String> {
-    state
+    let res = state
         .pipeline
         .report_false_positive(clip_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("tasbeeh://snapshot-updated", &res.snapshot);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -208,10 +398,12 @@ pub fn report_missed_dhikr(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<FeedbackReportResult, String> {
-    state
+    let res = state
         .pipeline
         .report_missed_dhikr(clip_id, dhikr_id, &app)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("tasbeeh://snapshot-updated", &res.snapshot);
+    Ok(res)
 }
 
 #[tauri::command]

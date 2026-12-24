@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Fingerprint, Trash2 } from 'lucide-react';
+import { Fingerprint, Headphones, Trash2 } from 'lucide-react';
 import { APP_STRINGS } from '../constants/strings';
 import { useTasbeehStore } from '../store/useTasbeehStore';
 
@@ -8,11 +8,21 @@ export function VoiceProfilePage() {
     useTasbeehStore();
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const handleEnroll = async () => {
+  const handleEnrollNormal = async () => {
     setFeedback(APP_STRINGS.voice.enrolling);
     try {
-      await startVoiceEnrollment();
+      await startVoiceEnrollment('normal');
       setFeedback(APP_STRINGS.voice.enrolledSuccess);
+    } catch (err) {
+      setFeedback(String(err));
+    }
+  };
+
+  const handleEnrollWhisper = async () => {
+    setFeedback(APP_STRINGS.voice.enrollingWhisper);
+    try {
+      await startVoiceEnrollment('whisper');
+      setFeedback(APP_STRINGS.voice.enrolledWhisperSuccess);
     } catch (err) {
       setFeedback(String(err));
     }
@@ -45,10 +55,11 @@ export function VoiceProfilePage() {
         </span>
       </div>
 
-      <div className="p-5 rounded-xl bg-[#090d10] border border-emerald-500/30 text-center">
+      <div className="p-5 rounded-xl bg-[#090d10] border border-emerald-500/30 text-center space-y-2">
         <p className="font-dhikr text-2xl text-[#ecf3f0] leading-loose">
           {APP_STRINGS.voice.samplePrompt}
         </p>
+        <p className="text-xs text-[#9cb3aa]">{APP_STRINGS.voice.whisperHint}</p>
       </div>
 
       <div className="space-y-2">
@@ -65,11 +76,21 @@ export function VoiceProfilePage() {
         <button
           type="button"
           disabled={isEnrolling || !status.modelsReady}
-          onClick={() => void handleEnroll()}
+          onClick={() => void handleEnrollNormal()}
           className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-sm font-semibold transition-colors cursor-pointer"
         >
           <Fingerprint className="w-4 h-4" />
           <span>{APP_STRINGS.actions.enrollVoice}</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={isEnrolling || !status.modelsReady}
+          onClick={() => void handleEnrollWhisper()}
+          className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#162026] hover:bg-emerald-500/15 disabled:opacity-45 border border-emerald-500/30 text-sm font-medium text-emerald-300 transition-colors cursor-pointer"
+        >
+          <Headphones className="w-4 h-4" />
+          <span>{APP_STRINGS.actions.enrollWhisperVoice}</span>
         </button>
 
         <button

@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
 import { APP_ROUTES, TAURI_EVENTS } from './constants/config';
+import { HudPage } from './pages/HudPage';
 import { OverlayPage } from './pages/OverlayPage';
 import { SanctuaryPage } from './pages/SanctuaryPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -11,6 +12,7 @@ import { WirdPage } from './pages/WirdPage';
 import { tauriBridge } from './services/tauriBridge';
 import { useTasbeehStore } from './store/useTasbeehStore';
 import type {
+  AppSettings,
   CelebrationPayload,
   PipelineStatus,
   RecognitionEvent,
@@ -19,12 +21,14 @@ import type {
 
 function MainAppCoordinator() {
   const location = useLocation();
-  const isOverlay = location.pathname === APP_ROUTES.OVERLAY;
+  const isStandaloneWindow =
+    location.pathname === APP_ROUTES.OVERLAY || location.pathname === APP_ROUTES.HUD;
 
   const {
     hydrate,
     setAudioLevel,
     setStatus,
+    setSettings,
     pushRecognition,
     triggerCelebration,
     showReminder,
@@ -33,13 +37,14 @@ function MainAppCoordinator() {
   } = useTasbeehStore();
 
   useEffect(() => {
-    if (isOverlay) return;
+    if (isStandaloneWindow) return;
 
     void hydrate();
 
     const listenersPromise = Promise.all([
       tauriBridge.onEvent<number>(TAURI_EVENTS.AUDIO_LEVEL, setAudioLevel),
       tauriBridge.onEvent<PipelineStatus>(TAURI_EVENTS.PIPELINE_STATUS, setStatus),
+      tauriBridge.onEvent<AppSettings>(TAURI_EVENTS.SETTINGS_UPDATED, setSettings),
       tauriBridge.onEvent<RecognitionEvent>(TAURI_EVENTS.SPEECH_PROCESSED, pushRecognition),
       tauriBridge.onEvent<CelebrationPayload>(TAURI_EVENTS.WIRD_CELEBRATION, triggerCelebration),
       tauriBridge.onEvent<ReminderPayload>(TAURI_EVENTS.REMINDER_TICK, showReminder),
@@ -54,10 +59,11 @@ function MainAppCoordinator() {
       void listenersPromise.then((unsubs) => unsubs.forEach((fn) => fn()));
     };
   }, [
-    isOverlay,
+    isStandaloneWindow,
     hydrate,
     setAudioLevel,
     setStatus,
+    setSettings,
     pushRecognition,
     triggerCelebration,
     showReminder,
@@ -68,6 +74,7 @@ function MainAppCoordinator() {
   return (
     <Routes>
       <Route path={APP_ROUTES.OVERLAY} element={<OverlayPage />} />
+      <Route path={APP_ROUTES.HUD} element={<HudPage />} />
       <Route element={<AppShell />}>
         <Route path={APP_ROUTES.SANCTUARY} element={<SanctuaryPage />} />
         <Route path={APP_ROUTES.WIRD} element={<WirdPage />} />
