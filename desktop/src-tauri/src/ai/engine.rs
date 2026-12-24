@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use anyhow::{anyhow, Result};
+use parking_lot::Mutex;
 
 use crate::ai::fastconformer::{
     preprocess_audio_for_speech, FastConformerEngine, FastConformerResult,
@@ -8,9 +11,12 @@ use crate::ai::speaker_redimnet::ReDimNetSpeakerVerifier;
 use crate::config::AppPaths;
 use crate::domain::AppSettings;
 
+/// Shared so the slow Whisper pass can run on its own thread without blocking live counting.
+pub type SharedWhisper = Arc<Mutex<WhisperRecognizer>>;
+
 pub struct AiEngine {
     pub fastconformer: Option<FastConformerEngine>,
-    pub whisper_turbo: Option<WhisperRecognizer>,
+    pub whisper_turbo: Option<SharedWhisper>,
     pub whisper_fallback: Option<WhisperRecognizer>,
     pub denoiser: Option<GtcrnDenoiser>,
     pub redimnet: Option<ReDimNetSpeakerVerifier>,
@@ -30,6 +36,9 @@ impl AiEngine {
         let cpu_threads = std::thread::available_parallelism()
             .map(|n| (n.get().min(6) as i32).max(2))
             .unwrap_or(4);
+
+        // Whisper runs beside live counting, so it only gets half of the CPU.
+        let turbo_threads = (cpu_threads / 2).max(2);
 
         let mode = settings.engine_mode.as_str();
         let wants_turbo = matches!(mode, "pro_hybrid" | "whisper_turbo");
@@ -53,15 +62,15 @@ impl AiEngine {
                 &paths.whisper_turbo_tokens.to_string_lossy(),
                 "ar",
                 "cpu",
-                cpu_threads,
+                turbo_threads,
                 100,
                 128,
             ) {
                 Ok(turbo) => {
                     eprintln!(
-                        "[AI] Level-2 Whisper Large-v3-Turbo INT8 (809M, 128-mel) loaded on CPU ({cpu_threads} threads)"
+                        "[AI] Level-2 Whisper Large-v3-Turbo INT8 (809M, 128-mel) loaded on CPU ({turbo_threads} threads)"
                     );
-                    whisper_turbo = Some(turbo);
+                    whisper_turbo = Some(Arc::new(Mutex::new(turbo)));
                 }
                 Err(err) => {
                     eprintln!("[AI] Whisper Large-v3-Turbo load failed ({err}), falling back to FastConformer");
@@ -171,6 +180,7 @@ impl AiEngine {
         if let Some((text, latency_ms)) = self.transcribe_turbo_verifier(clean_samples_16k) {
             return FastConformerResult {
                 text,
+                words: Vec::new(),
                 mean_confidence: 0.90,
                 latency_ms,
                 frames: 0,
@@ -184,6 +194,7 @@ impl AiEngine {
             let text = w.transcribe(16000, clean_samples_16k);
             return FastConformerResult {
                 text,
+                words: Vec::new(),
                 mean_confidence: 0.85,
                 latency_ms: t0.elapsed().as_millis() as u64,
                 frames: 0,
@@ -194,6 +205,7 @@ impl AiEngine {
         }
         FastConformerResult {
             text: String::new(),
+            words: Vec::new(),
             mean_confidence: 0.0,
             latency_ms: 0,
             frames: 0,
@@ -205,10 +217,15 @@ impl AiEngine {
 
     /// Level-2 Deep Arabic Language Model verifier using Whisper Large-v3-Turbo (809M INT8, 128-mel).
     pub fn transcribe_turbo_verifier(&mut self, clean_samples_16k: &[f32]) -> Option<(String, u64)> {
-        let turbo = self.whisper_turbo.as_mut()?;
+        let turbo = self.whisper_turbo.as_ref()?;
         let t0 = std::time::Instant::now();
-        let text = turbo.transcribe(16000, clean_samples_16k);
+        let text = turbo.lock().transcribe(16000, clean_samples_16k);
         Some((text, t0.elapsed().as_millis() as u64))
+    }
+
+    /// Live counting needs word timings, which only the FastConformer engine provides.
+    pub fn supports_live_counting(&self) -> bool {
+        self.fastconformer.is_some()
     }
 
     pub fn has_turbo_verifier(&self) -> bool {
@@ -267,8 +284,8 @@ pub fn build_vad(paths: &AppPaths, settings: &AppSettings) -> Result<SileroVad> 
             thr,
             min_silence,
             0.16,
-            10.0,
             30.0,
+            60.0,
         ) {
             Ok(vad) => {
                 eprintln!("[AUDIO] TEN-VAD active (16ms ultra-low-latency frames)");
@@ -290,8 +307,8 @@ pub fn build_vad(paths: &AppPaths, settings: &AppSettings) -> Result<SileroVad> 
         thr,
         min_silence,
         0.18,
-        12.0,
         30.0,
+        60.0,
     )
 }
 

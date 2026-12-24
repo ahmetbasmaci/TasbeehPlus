@@ -18,6 +18,8 @@ const N_FFT: usize = 512;
 const N_FREQ_BINS: usize = N_FFT / 2 + 1; // 257
 const N_MELS: usize = 80;
 const PREEMPH: f32 = 0.97;
+/// Seconds of audio per output frame (10 ms hop x 8 subsampling).
+const OUTPUT_FRAME_SECS: f32 = 0.08;
 const LOG_FLOOR: f32 = 1.1920929e-7;
 
 #[derive(Debug, Clone, Default)]
@@ -97,9 +99,18 @@ impl HotwordTrie {
     }
 }
 
+/// A recognized word and where it was spoken, in seconds from the start of the decoded audio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimedWord {
+    pub text: String,
+    pub start: f32,
+    pub end: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct FastConformerResult {
     pub text: String,
+    pub words: Vec<TimedWord>,
     pub mean_confidence: f32,
     pub latency_ms: u64,
     pub frames: usize,
@@ -162,7 +173,7 @@ impl FastConformerEngine {
             .collect();
 
         let num_threads = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(2, 6))
+            .map(|n| n.get().clamp(2, 4))
             .unwrap_or(4);
 
         let session = Session::builder()
@@ -219,6 +230,7 @@ impl FastConformerEngine {
         if samples_16k.len() < FRAME_LEN + FRAME_SHIFT * 4 {
             return Ok(FastConformerResult {
                 text: String::new(),
+                words: Vec::new(),
                 mean_confidence: 0.0,
                 latency_ms: 0,
                 frames: 0,
@@ -286,14 +298,8 @@ impl FastConformerEngine {
         let trie = HotwordTrie::from_sequences(&hotword_seqs);
         let best_tokens = self.decode_ctc_prefix_beam(&log_probs, t_out, vocab_size, &trie);
 
-        let mut pieces = String::new();
-        for tok_id in best_tokens {
-            if let Some(tok) = self.id_to_tok.get(tok_id) {
-                pieces.push_str(tok);
-            }
-        }
-
-        let text = pieces.replace('▁', " ").trim().to_string();
+        let words = self.time_words(&best_tokens, &log_probs, t_out, vocab_size);
+        let text = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
         let mean_confidence = if conf_cnt > 0 {
             conf_sum / conf_cnt as f32
         } else {
@@ -307,6 +313,7 @@ impl FastConformerEngine {
 
         Ok(FastConformerResult {
             text,
+            words,
             mean_confidence,
             latency_ms: start.elapsed().as_millis() as u64,
             frames: t_out,
@@ -479,6 +486,36 @@ impl FastConformerEngine {
             .unwrap_or_default()
     }
 
+    /// Groups decoded tokens into words and places each one in time by CTC forced alignment.
+    fn time_words(
+        &self,
+        tokens: &[usize],
+        log_probs: &[f32],
+        frames: usize,
+        vocab_size: usize,
+    ) -> Vec<TimedWord> {
+        let spans = align_tokens(tokens, log_probs, frames, vocab_size, self.blank_id);
+        let mut words: Vec<TimedWord> = Vec::new();
+        for (&tok, &(first, last)) in tokens.iter().zip(&spans) {
+            let Some(piece) = self.id_to_tok.get(tok) else {
+                continue;
+            };
+            let start = first as f32 * OUTPUT_FRAME_SECS;
+            let end = (last + 1) as f32 * OUTPUT_FRAME_SECS;
+            for (i, part) in piece.split('▁').enumerate() {
+                if i > 0 || words.is_empty() {
+                    words.push(TimedWord { text: String::new(), start, end });
+                }
+                if let Some(word) = words.last_mut() {
+                    word.text.push_str(part);
+                    word.end = end;
+                }
+            }
+        }
+        words.retain(|w| !w.text.is_empty());
+        words
+    }
+
     /// Greedy longest-match SentencePiece subword encoding for open-vocabulary CTC keyword scoring.
     pub fn encode_phrase_tokens(&self, phrase: &str) -> Vec<usize> {
         let cleaned = phrase.trim();
@@ -621,6 +658,53 @@ impl FastConformerEngine {
     }
 }
 
+/// Viterbi CTC alignment: first and last output frame of every token in `tokens`.
+fn align_tokens(
+    tokens: &[usize],
+    log_probs: &[f32],
+    frames: usize,
+    vocab_size: usize,
+    blank: usize,
+) -> Vec<(usize, usize)> {
+    if tokens.is_empty() || frames == 0 {
+        return Vec::new();
+    }
+    let states = 2 * tokens.len() + 1;
+    let label = |s: usize| if s % 2 == 0 { blank } else { tokens[s / 2] };
+    let mut score = vec![f32::NEG_INFINITY; states];
+    let mut back = vec![0u8; frames * states];
+    score[0] = log_probs[blank];
+    score[1] = log_probs[tokens[0]];
+
+    for t in 1..frames {
+        let row = &log_probs[t * vocab_size..(t + 1) * vocab_size];
+        // Descending order keeps score[s - 1] and score[s - 2] from the previous frame.
+        for s in (0..states).rev() {
+            let mut best = (score[s], 0u8);
+            if s >= 1 && score[s - 1] > best.0 {
+                best = (score[s - 1], 1);
+            }
+            if s >= 2 && s % 2 == 1 && label(s) != label(s - 2) && score[s - 2] > best.0 {
+                best = (score[s - 2], 2);
+            }
+            score[s] = best.0 + row[label(s)];
+            back[t * states + s] = best.1;
+        }
+    }
+
+    let mut spans = vec![(usize::MAX, 0usize); tokens.len()];
+    let mut s = if score[states - 1] >= score[states - 2] { states - 1 } else { states - 2 };
+    for t in (0..frames).rev() {
+        if s % 2 == 1 {
+            let span = &mut spans[s / 2];
+            span.0 = t;
+            span.1 = span.1.max(t);
+        }
+        s -= back[t * states + s] as usize;
+    }
+    spans
+}
+
 #[inline]
 fn log_add_exp(a: f32, b: f32) -> f32 {
     if a <= -1e8 {
@@ -706,6 +790,18 @@ mod tests {
             pos += 8 + chunk_size + (chunk_size % 2);
         }
         Vec::new()
+    }
+
+    #[test]
+    fn alignment_places_repeated_tokens_at_their_own_frames() {
+        // Vocabulary: 0 = "a", 1 = "b", 2 = blank. Spoken: a a _ a _ b b
+        let spoken = [0usize, 0, 2, 0, 2, 1, 1];
+        let log_probs: Vec<f32> = spoken
+            .iter()
+            .flat_map(|&hot| (0..3).map(move |v| if v == hot { -0.05 } else { -4.0 }))
+            .collect();
+        let spans = align_tokens(&[0, 0, 1], &log_probs, spoken.len(), 3, 2);
+        assert_eq!(spans, vec![(0, 1), (3, 3), (5, 6)]);
     }
 
     #[test]

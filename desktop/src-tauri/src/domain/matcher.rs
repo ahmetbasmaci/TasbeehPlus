@@ -1,6 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::{DhikrHit, DhikrItem};
+use crate::ai::fastconformer::TimedWord;
 
 /// Normalizes Arabic text by removing diacritics (tashkeel), tatweel,
 /// unifying Alef/Ya/Ta-Marbuta forms, and collapsing punctuation/whitespace.
@@ -367,18 +368,92 @@ struct CompiledPattern<'a> {
     is_single_word_root: bool,
 }
 
-/// Hybrid Arabic Phonetic + Consonant-Skeleton + Semantic Meaning Dhikr Matcher.
-/// Runs in < 0.5ms in Rust with zero external dependencies.
+/// One spoken repetition of a dhikr, located in the audio.
+#[derive(Debug, Clone)]
+pub struct DhikrSpan {
+    pub dhikr_id: i64,
+    pub display_name: String,
+    pub start: f32,
+    pub end: f32,
+    pub confidence: f32,
+    pub matched_text: String,
+    /// The last words may still grow into a longer phrase that counts differently
+    /// (e.g. "سبحان الله" when "سبحان الله وبحمده" is a separate dhikr).
+    pub may_extend: bool,
+}
+
+/// Counts dhikrs in plain text (no timing). See [`match_dhikr_spans`].
 pub fn match_dhikrs(
     raw_transcript: &str,
     active_dhikrs: &[DhikrItem],
     similarity_threshold: f32,
 ) -> Vec<DhikrHit> {
-    let raw_tokens = tokenize_arabic(raw_transcript);
-    if raw_tokens.is_empty() || active_dhikrs.is_empty() {
+    let words: Vec<TimedWord> = raw_transcript
+        .split_whitespace()
+        .enumerate()
+        .map(|(i, w)| TimedWord {
+            text: w.to_string(),
+            start: i as f32,
+            end: i as f32 + 1.0,
+        })
+        .collect();
+    let spans = match_dhikr_spans(&words, active_dhikrs, similarity_threshold);
+    group_hits(spans.iter())
+}
+
+/// Sums spans into one hit per dhikr, ordered by first appearance.
+pub fn group_hits<'a>(spans: impl Iterator<Item = &'a DhikrSpan>) -> Vec<DhikrHit> {
+    let mut hits: Vec<DhikrHit> = Vec::new();
+    for span in spans {
+        if let Some(hit) = hits.iter_mut().find(|h| h.dhikr_id == span.dhikr_id) {
+            hit.count += 1;
+            hit.confidence = hit.confidence.max(span.confidence);
+            hit.matched_text = span.matched_text.clone();
+        } else {
+            hits.push(DhikrHit {
+                dhikr_id: span.dhikr_id,
+                display_name: span.display_name.clone(),
+                count: 1,
+                confidence: span.confidence,
+                matched_text: span.matched_text.clone(),
+            });
+        }
+    }
+    hits
+}
+
+/// Normalizes and de-glues timed words; a word that splits shares its duration by letter count.
+fn timed_tokens(words: &[TimedWord], active_dhikrs: &[DhikrItem]) -> Vec<TimedWord> {
+    let mut out = Vec::with_capacity(words.len() + 4);
+    for word in words {
+        let parts = deglue_arabic_tokens(tokenize_arabic(&word.text), active_dhikrs);
+        let total: usize = parts.iter().map(|p| p.chars().count()).sum();
+        let mut start = word.start;
+        for part in parts {
+            let share = part.chars().count() as f32 / total.max(1) as f32;
+            let end = start + (word.end - word.start) * share;
+            out.push(TimedWord { text: part, start, end });
+            start = end;
+        }
+    }
+    out
+}
+
+/// Small price per span, so one full phrase beats the same words split into two shorter ones.
+const SPAN_COST: f32 = 0.15;
+
+/// Hybrid Arabic Phonetic + Consonant-Skeleton + Semantic Meaning Dhikr Matcher.
+/// Returns every repetition with its position, ordered by time.
+pub fn match_dhikr_spans(
+    words: &[TimedWord],
+    active_dhikrs: &[DhikrItem],
+    similarity_threshold: f32,
+) -> Vec<DhikrSpan> {
+    let timed = timed_tokens(words, active_dhikrs);
+    if timed.is_empty() || active_dhikrs.is_empty() {
         return Vec::new();
     }
-    let input_tokens = deglue_arabic_tokens(raw_tokens, active_dhikrs);
+    let input_tokens: Vec<String> = timed.iter().map(|w| w.text.clone()).collect();
 
     let mut patterns: Vec<CompiledPattern<'_>> = Vec::new();
     for item in active_dhikrs.iter().filter(|d| d.is_enabled) {
@@ -416,101 +491,101 @@ pub fn match_dhikrs(
         }
     }
 
-    patterns.sort_by(|a, b| {
-        b.tokens
-            .len()
-            .cmp(&a.tokens.len())
-            .then_with(|| b.normalized.chars().count().cmp(&a.normalized.chars().count()))
-    });
+    let max_pattern_len = patterns.iter().map(|p| p.tokens.len()).max().unwrap_or(0);
 
-    let mut consumed = vec![false; input_tokens.len()];
-    let mut hits_by_id: HashMap<i64, DhikrHit> = HashMap::new();
-
-    for pattern in &patterns {
-        let p_len = pattern.tokens.len();
-        let min_win = p_len.saturating_sub(1).max(1);
-        let max_win = p_len + 1;
-        let candidate_windows: Vec<usize> = if p_len == 1 {
-            vec![1]
-        } else {
-            let mut w = vec![p_len];
-            if min_win != p_len {
-                w.push(min_win);
-            }
-            w.push(max_win);
-            w
-        };
-
-        let mut i = 0;
-        while i < input_tokens.len() {
-            if consumed[i] {
-                i += 1;
-                continue;
-            }
-
-            let mut best_score = 0.0f32;
-            let mut best_win = 0usize;
-
-            for &win_len in &candidate_windows {
-                if i + win_len > input_tokens.len() {
+    // Choose the split of the whole transcript that explains it best. Taking the longest phrase first
+    // let "استغفر الله واتوب اليه" swallow two fast repetitions of "استغفر الله".
+    let n = input_tokens.len();
+    let mut best_value = vec![0.0f32; n + 1];
+    let mut choice: Vec<Option<(usize, usize, f32)>> = vec![None; n];
+    for i in (0..n).rev() {
+        best_value[i] = best_value[i + 1];
+        for win_len in 1..=(n - i).min(max_pattern_len + 1) {
+            let slice = &input_tokens[i..i + win_len];
+            let text = slice.join(" ");
+            let is_filler = is_casual_filler_window(&text);
+            for (p_idx, pattern) in patterns.iter().enumerate() {
+                let p_len = pattern.tokens.len();
+                let allowed = win_len == p_len
+                    || (p_len > 1 && (win_len + 1 == p_len || win_len == p_len + 1));
+                if !allowed {
                     continue;
                 }
-                if consumed[i..i + win_len].iter().any(|&c| c) {
-                    continue;
-                }
-                let window_slice = &input_tokens[i..i + win_len];
-                let window_text = window_slice.join(" ");
-                if is_casual_filler_window(&window_text) && pattern.normalized != window_text {
+                if is_filler && pattern.normalized != text {
                     continue;
                 }
                 let score = compute_hybrid_similarity(
-                    &window_text,
+                    &text,
                     &pattern.normalized,
                     &pattern.skeleton,
-                    window_slice,
+                    slice,
                     &pattern.tokens,
                 );
-                if score > best_score {
-                    best_score = score;
-                    best_win = win_len;
+                let threshold = if pattern.is_single_word_root {
+                    similarity_threshold.max(0.82)
+                } else {
+                    similarity_threshold
+                };
+                let value = win_len.min(p_len) as f32 * score - SPAN_COST + best_value[i + win_len];
+                if score >= threshold && value > best_value[i] {
+                    best_value[i] = value;
+                    choice[i] = Some((p_idx, win_len, score));
                 }
-            }
-
-            let effective_threshold = if pattern.is_single_word_root {
-                similarity_threshold.max(0.82)
-            } else {
-                similarity_threshold
-            };
-
-            if best_score >= effective_threshold && best_win > 0 {
-                for flag in &mut consumed[i..i + best_win] {
-                    *flag = true;
-                }
-                let matched = input_tokens[i..i + best_win].join(" ");
-                hits_by_id
-                    .entry(pattern.dhikr.id)
-                    .and_modify(|h| {
-                        h.count += 1;
-                        if best_score > h.confidence {
-                            h.confidence = best_score;
-                        }
-                        h.matched_text = matched.clone();
-                    })
-                    .or_insert_with(|| DhikrHit {
-                        dhikr_id: pattern.dhikr.id,
-                        display_name: pattern.dhikr.display_name.clone(),
-                        count: 1,
-                        confidence: best_score,
-                        matched_text: matched,
-                    });
-                i += best_win;
-            } else {
-                i += 1;
             }
         }
     }
 
-    hits_by_id.into_values().collect()
+    let mut spans: Vec<(usize, DhikrSpan)> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let Some((p_idx, win_len, score)) = choice[i] else {
+            i += 1;
+            continue;
+        };
+        let dhikr = patterns[p_idx].dhikr;
+        spans.push((
+            i,
+            DhikrSpan {
+                dhikr_id: dhikr.id,
+                display_name: dhikr.display_name.clone(),
+                start: timed[i].start,
+                end: timed[i + win_len - 1].end,
+                confidence: score,
+                matched_text: input_tokens[i..i + win_len].join(" "),
+                may_extend: false,
+            },
+        ));
+        i += win_len;
+    }
+
+    mark_extendable(&mut spans, &input_tokens, &patterns);
+    spans.into_iter().map(|(_, span)| span).collect()
+}
+
+/// Flags spans inside a trailing, still-incomplete longer phrase. The span that opens a longer
+/// phrase of the SAME dhikr is safe: it counts once whether or not the phrase is completed.
+fn mark_extendable(
+    spans: &mut [(usize, DhikrSpan)],
+    tokens: &[String],
+    patterns: &[CompiledPattern<'_>],
+) {
+    for pattern in patterns {
+        for len in 1..pattern.tokens.len().min(tokens.len() + 1) {
+            let first = tokens.len() - len;
+            let is_prefix = tokens[first..]
+                .iter()
+                .zip(&pattern.tokens)
+                .all(|(a, b)| weighted_phonetic_similarity(a, b) >= 0.80);
+            if !is_prefix {
+                continue;
+            }
+            for (start, span) in spans.iter_mut() {
+                if *start >= first && !(*start == first && span.dhikr_id == pattern.dhikr.id) {
+                    span.may_extend = true;
+                }
+            }
+        }
+    }
 }
 
 fn compute_hybrid_similarity(
@@ -708,5 +783,59 @@ mod tests {
         // Ensure casual Arabic with "والله" / "المستشفى" still produces zero false positives
         let casual = match_dhikrs("والله رحت عالمستشفى إن شاء الله بكرا منرجع", &dhikrs, 0.76);
         assert!(casual.is_empty(), "Casual speech triggered FP: {casual:?}");
+    }
+
+    fn words(text: &str) -> Vec<TimedWord> {
+        text.split_whitespace()
+            .enumerate()
+            .map(|(i, w)| TimedWord { text: w.into(), start: i as f32 * 0.4, end: i as f32 * 0.4 + 0.3 })
+            .collect()
+    }
+
+    #[test]
+    fn spans_locate_every_repetition_in_order() {
+        let spans = match_dhikr_spans(&words("سبحان الله أستغفر الله سبحان الله"), &sample_dhikrs(), 0.76);
+        let ids: Vec<i64> = spans.iter().map(|s| s.dhikr_id).collect();
+        assert_eq!(ids, vec![1, 2, 1]);
+        assert!(spans.windows(2).all(|p| p[0].end <= p[1].start));
+        assert!((spans[1].start - 0.8).abs() < 1e-4 && (spans[1].end - 1.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn waits_only_when_a_longer_phrase_would_change_the_count() {
+        let mut dhikrs = sample_dhikrs();
+        // Same dhikr either way: count immediately.
+        let same = match_dhikr_spans(&words("سبحان الله"), &dhikrs, 0.76);
+        assert!(!same[0].may_extend);
+
+        // A separate, longer dhikr starts the same way: wait for the next word.
+        dhikrs[0].aliases.clear();
+        dhikrs.push(DhikrItem {
+            id: 9,
+            key: "custom_1".into(),
+            display_name: "سبحان الله وبحمده".into(),
+            canonical_phrase: "سبحان الله وبحمده".into(),
+            aliases: vec![],
+            is_custom: true,
+            is_enabled: true,
+            created_at_utc: String::new(),
+        });
+        let open = match_dhikr_spans(&words("سبحان الله"), &dhikrs, 0.76);
+        assert!(open[0].may_extend);
+        let settled = match_dhikr_spans(&words("سبحان الله سبحان الله"), &dhikrs, 0.76);
+        assert_eq!(settled.iter().map(|s| s.may_extend).collect::<Vec<_>>(), vec![false, true]);
+    }
+
+    #[test]
+    fn longer_phrases_do_not_swallow_fast_repetitions() {
+        let mut dhikrs = sample_dhikrs();
+        dhikrs[1].aliases = vec!["أستغفر الله وأتوب إليه".into(), "أستغفر الله العظيم وأتوب إليه".into()];
+        let count = |text: &str| match_dhikrs(text, &dhikrs, 0.76).iter().map(|h| h.count).sum::<i64>();
+        for n in 1..=12 {
+            assert_eq!(count(&"أستغفر الله ".repeat(n)), n as i64, "{n} plain repetitions");
+        }
+        assert_eq!(count("أستغفر الله وأتوب إليه أستغفر الله وأتوب إليه"), 2);
+        assert_eq!(count("أستغفر الله أستغفر الله العظيم وأتوب إليه أستغفر الله"), 3);
+        assert_eq!(count("لا إله إلا الله وحده لا شريك له لا إله إلا الله"), 2);
     }
 }

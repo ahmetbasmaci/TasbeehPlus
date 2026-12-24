@@ -1,0 +1,132 @@
+{
+  "everyday_speech": {
+    "clips": 86,
+    "compute_load": 0.155,
+    "delay_p50_s": null,
+    "delay_p90_s": null,
+    "exact_clips": 86,
+    "extra": 0,
+    "missed": 0,
+    "true_count": 0
+  },
+  "fan_noise_0db": {
+    "clips": 6,
+    "compute_load": 0.189,
+    "delay_p50_s": 0.18,
+    "delay_p90_s": 0.21,
+    "exact_clips": 1,
+    "extra": 1,
+    "missed": 19,
+    "true_count": 36
+  },
+  "fan_noise_10db": {
+    "clips": 6,
+    "compute_load": 0.181,
+    "delay_p50_s": 0.12,
+    "delay_p90_s": 0.29,
+    "exact_clips": 4,
+    "extra": 0,
+    "missed": 5,
+    "true_count": 36
+  },
+  "fan_noise_3db": {
+    "clips": 6,
+    "compute_load": 0.156,
+    "delay_p50_s": 0.2,
+    "delay_p90_s": 0.77,
+    "exact_clips": 4,
+    "extra": 0,
+    "missed": 8,
+    "true_count": 36
+  },
+  "glued_x1.0": {
+    "clips": 11,
+    "compute_load": 0.162,
+    "delay_p50_s": 0.01,
+    "delay_p90_s": 0.29,
+    "exact_clips": 11,
+    "extra": 0,
+    "missed": 0,
+    "true_count": 66
+  },
+  "glued_x1.3": {
+    "clips": 11,
+    "compute_load": 0.187,
+    "delay_p50_s": 0.22,
+    "delay_p90_s": 0.67,
+    "exact_clips": 10,
+    "extra": 0,
+    "missed": 2,
+    "true_count": 66
+  },
+  "glued_x1.6": {
+    "clips": 11,
+    "compute_load": 0.153,
+    "delay_p50_s": 0.24,
+    "delay_p90_s": 0.56,
+    "exact_clips": 11,
+    "extra": 0,
+    "missed": 0,
+    "true_count": 66
+  },
+  "glued_x2.0": {
+    "clips": 11,
+    "compute_load": 0.146,
+    "delay_p50_s": 0.38,
+    "delay_p90_s": 0.51,
+    "exact_clips": 6,
+    "extra": 0,
+    "missed": 23,
+    "true_count": 66
+  },
+  "long_33": {
+    "clips": 2,
+    "compute_load": 0.294,
+    "delay_p50_s": 0.65,
+    "delay_p90_s": 1.06,
+    "exact_clips": 2,
+    "extra": 0,
+    "missed": 0,
+    "true_count": 66
+  },
+  "mixed": {
+    "clips": 2,
+    "compute_load": 0.234,
+    "delay_p50_s": 0.28,
+    "delay_p90_s": 0.61,
+    "exact_clips": 2,
+    "extra": 0,
+    "missed": 0,
+    "true_count": 30
+  },
+  "real_speech": {
+    "clips": 1,
+    "compute_load": 0.213,
+    "delay_p50_s": null,
+    "delay_p90_s": null,
+    "exact_clips": 1,
+    "extra": 0,
+    "missed": 0,
+    "true_count": 0
+  },
+  "real_voice": {
+    "clips": 3,
+    "compute_load": 0.241,
+    "delay_p50_s": null,
+    "delay_p90_s": null,
+    "exact_clips": 2,
+    "extra": 0,
+    "missed": 1,
+    "true_count": 58
+  },
+  "short_pauses": {
+    "clips": 11,
+    "compute_load": 0.126,
+    "delay_p50_s": 0.13,
+    "delay_p90_s": 0.31,
+    "exact_clips": 11,
+    "extra": 0,
+    "missed": 0,
+    "true_count": 66
+  }
+}

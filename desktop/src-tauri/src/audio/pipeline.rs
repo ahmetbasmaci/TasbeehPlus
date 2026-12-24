@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -11,14 +11,15 @@ use anyhow::{anyhow, Result};
 use chrono::{Local, Utc};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter};
 
-use crate::ai::engine::{build_vad, compute_rms, l2_normalize_in_place, AiEngine};
-use crate::ai::fastconformer::FastConformerResult;
+use crate::ai::engine::{compute_rms, l2_normalize_in_place, AiEngine, SharedWhisper};
+use crate::audio::listener::{ListenContext, Recognition, TasbeehListener};
+use crate::audio::resample::StreamResampler;
 use crate::config::AppPaths;
-use crate::domain::matcher::{is_pure_casual_filler_transcript, match_dhikrs, normalize_arabic};
+use crate::domain::matcher::{is_pure_casual_filler_transcript, match_dhikrs};
 use crate::domain::{
     AppSettings, AudioDeviceInfo, DashboardSnapshot, DhikrHit, DhikrItem, FeedbackReportResult,
     PipelineStatus, RecognitionEvent, UserVoiceProfile,
@@ -26,22 +27,15 @@ use crate::domain::{
 use crate::storage::db::Database;
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
-const PARTIAL_TRIGGER_SAMPLES: usize = 21_600; // 1.35s active speech -> instant live tick
-const PARTIAL_STEP_SAMPLES: usize = 18_400; // every +1.15s during uninterrupted rapid tasbeeh
-const CONTINUOUS_SLICE_MAX_SAMPLES: usize = 96_000; // 6.0s -> commit breath-valley slice so unlimited continuous tasbeeh never drops counts
-const CONTINUOUS_VALLEY_START: usize = 67_200; // 4.2s
-const CONTINUOUS_VALLEY_END: usize = 92_800; // 5.8s
-const MAX_PARTIAL_WINDOW_SAMPLES: usize = 96_000; // 6.0s cap aligned with valley slicer
-const PRO_TURBO_MAX_SAMPLES: usize = 144_000; // 9.0s cap for Level-2 Whisper Large-v3-Turbo verifier
-const SPEAKER_ROLLING_SAMPLES: usize = 44_800; // 2.8s rolling window for short-utterance SV stability
-const STICKY_SPEAKER_LOCK_SECS: u64 = 12;
-const MAX_RECENT_CLIPS: usize = 15;
+/// Every live count keeps its own short clip, so this covers more than one long utterance.
+const MAX_RECENT_CLIPS: usize = 30;
 
-// Calibrated acoustic guard thresholds (Level-1 Beam Search + Low-Conf Whisper Rescue)
-const MIN_ASR_DIRECT_CONFIDENCE: f32 = 0.45;
-const MIN_ASR_RESCUE_CONFIDENCE: f32 = 0.26;
-const CTC_RESCUE_MIN_LLR: f32 = -0.36;
-const CTC_RESCUE_MIN_MARGIN: f32 = 0.22;
+/// Whisper Large-v3-Turbo second opinion: only for complete utterances of a sensible length.
+const VERIFY_MIN_SAMPLES: usize = 5_600;
+const VERIFY_MAX_SAMPLES: usize = 144_000;
+const VERIFY_MIN_RMS: f32 = 0.004;
+const VERIFY_BELOW_CONFIDENCE: f32 = 0.56;
+const VERIFY_FILLER_CERTAIN: f32 = 0.72;
 
 static NEXT_CLIP_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -53,11 +47,13 @@ struct CapturedClip {
     already_reported: bool,
 }
 
-enum InferenceJob {
-    Segment {
-        samples: Vec<f32>,
-        is_partial: bool,
-    },
+enum WorkerJob {
+    /// Mono 16 kHz microphone audio, in order.
+    Audio(Vec<f32>),
+    /// Finish speech in progress (pause / stop) so its counts are not lost.
+    FlushAudio,
+    /// Rebuild the voice activity detector after its settings changed.
+    ResetListener,
     ReloadEngine {
         settings: AppSettings,
         reply: Sender<Result<(String, String)>>,
@@ -95,8 +91,7 @@ pub struct AudioPipeline {
     is_listening: Arc<AtomicBool>,
     is_paused: Arc<AtomicBool>,
     is_enrolling: Arc<AtomicBool>,
-    vad_reset_requested: Arc<AtomicBool>,
-    job_tx: Sender<InferenceJob>,
+    job_tx: Sender<WorkerJob>,
     capture: Mutex<Option<CaptureState>>,
     _worker_handle: JoinHandle<()>,
 }
@@ -127,7 +122,8 @@ impl AudioPipeline {
             recent_clips: VecDeque::with_capacity(MAX_RECENT_CLIPS),
         }));
 
-        let (job_tx, job_rx) = bounded::<InferenceJob>(24);
+        // Unbounded: the worker always drains everything before decoding, so audio is never dropped.
+        let (job_tx, job_rx) = unbounded::<WorkerJob>();
 
         let worker_paths = paths.clone();
         let worker_db = db.clone();
@@ -148,7 +144,6 @@ impl AudioPipeline {
             is_listening: Arc::new(AtomicBool::new(false)),
             is_paused: Arc::new(AtomicBool::new(false)),
             is_enrolling: Arc::new(AtomicBool::new(false)),
-            vad_reset_requested: Arc::new(AtomicBool::new(false)),
             job_tx,
             capture: Mutex::new(None),
             _worker_handle: worker_handle,
@@ -207,7 +202,7 @@ impl AudioPipeline {
 
         if engine_changed {
             let (tx, rx) = bounded(1);
-            let _ = self.job_tx.send(InferenceJob::ReloadEngine {
+            let _ = self.job_tx.send(WorkerJob::ReloadEngine {
                 settings: next.clone(),
                 reply: tx,
             });
@@ -224,7 +219,7 @@ impl AudioPipeline {
         }
 
         if vad_changed {
-            self.vad_reset_requested.store(true, Ordering::SeqCst);
+            let _ = self.job_tx.send(WorkerJob::ResetListener);
         }
 
         if mic_changed && self.is_listening.load(Ordering::SeqCst) {
@@ -267,113 +262,32 @@ impl AudioPipeline {
         let sample_format = supported.sample_format();
         let stream_config: StreamConfig = supported.into();
 
-        let mut vad = build_vad(&self.paths, &settings)?;
-        let vad_paths = self.paths.clone();
         let shared = Arc::clone(&self.shared);
         let is_paused = Arc::clone(&self.is_paused);
         let is_enrolling = Arc::clone(&self.is_enrolling);
-        let vad_reset = Arc::clone(&self.vad_reset_requested);
         let job_tx = self.job_tx.clone();
         let app_handle = self.app.clone();
 
-        let mut vad_remainder: Vec<f32> = Vec::with_capacity(2048);
-        let mut active_speech_buf: Vec<f32> = Vec::with_capacity(TARGET_SAMPLE_RATE as usize * 8);
-        let mut continuous_sliced_samples: usize = 0;
-        let mut next_partial_at: usize = PARTIAL_TRIGGER_SAMPLES;
+        let mut resampler = StreamResampler::new(input_sr, channels);
         let mut last_level_emit = Instant::now();
 
-        let mut process_mono_16k = move |chunk_16k: &[f32]| {
-            if chunk_16k.is_empty() {
+        // Runs on the real-time audio thread: resample and hand over, nothing heavier.
+        let mut on_audio = move |interleaved: &[f32]| {
+            let mono = resampler.process(interleaved);
+            if mono.is_empty() {
                 return;
             }
 
             if last_level_emit.elapsed() >= Duration::from_millis(33) {
-                let rms = compute_rms(chunk_16k);
-                let level = (rms * 5.2).clamp(0.0, 1.0);
+                let level = (compute_rms(&mono) * 5.2).clamp(0.0, 1.0);
                 let _ = app_handle.emit("tasbeeh://audio-level", level);
                 last_level_emit = Instant::now();
             }
 
             if is_enrolling.load(Ordering::Relaxed) {
-                shared.lock().enrollment_buffer.extend_from_slice(chunk_16k);
-                return;
-            }
-
-            if is_paused.load(Ordering::Relaxed) {
-                return;
-            }
-
-            if vad_reset.swap(false, Ordering::SeqCst) {
-                let cur_settings = shared.lock().settings.clone();
-                if let Ok(new_vad) = build_vad(&vad_paths, &cur_settings) {
-                    vad = new_vad;
-                    vad_remainder.clear();
-                    active_speech_buf.clear();
-                    continuous_sliced_samples = 0;
-                    next_partial_at = PARTIAL_TRIGGER_SAMPLES;
-                }
-            }
-
-            let vad_win = vad.window_size();
-            vad_remainder.extend_from_slice(chunk_16k);
-            while vad_remainder.len() >= vad_win {
-                let frame: Vec<f32> = vad_remainder.drain(..vad_win).collect();
-                vad.accept_waveform(&frame);
-
-                if vad.is_speech() {
-                    active_speech_buf.extend_from_slice(&frame);
-
-                    // Continuous-Tasbeeh Breath-Valley Slicer:
-                    // When reciting continuously without pausing (>6s), commit a clean finalized slice
-                    // at the lowest-energy micro-pause between 4.2s..5.8s so counts NEVER saturate!
-                    if active_speech_buf.len() >= CONTINUOUS_SLICE_MAX_SAMPLES {
-                        let valley = find_energy_valley(
-                            &active_speech_buf,
-                            CONTINUOUS_VALLEY_START,
-                            CONTINUOUS_VALLEY_END.min(active_speech_buf.len()),
-                        );
-                        let finalized_chunk: Vec<f32> = active_speech_buf.drain(..valley).collect();
-                        continuous_sliced_samples = continuous_sliced_samples.saturating_add(valley);
-                        next_partial_at = PARTIAL_TRIGGER_SAMPLES;
-                        if finalized_chunk.len() >= (TARGET_SAMPLE_RATE as usize / 4) {
-                            let _ = job_tx.try_send(InferenceJob::Segment {
-                                samples: finalized_chunk,
-                                is_partial: false,
-                            });
-                        }
-                    } else if active_speech_buf.len() >= next_partial_at {
-                        // Live streaming burst trigger for instant real-time ticks
-                        let snapshot = active_speech_buf.clone();
-                        let _ = job_tx.try_send(InferenceJob::Segment {
-                            samples: snapshot,
-                            is_partial: true,
-                        });
-                        next_partial_at = active_speech_buf.len() + PARTIAL_STEP_SAMPLES;
-                    }
-                }
-
-                while !vad.is_empty() {
-                    let seg = vad.front();
-                    vad.pop();
-                    let tail_samples = if continuous_sliced_samples > 0 {
-                        if seg.samples.len() > continuous_sliced_samples {
-                            seg.samples[continuous_sliced_samples..].to_vec()
-                        } else {
-                            Vec::new()
-                        }
-                    } else {
-                        seg.samples
-                    };
-                    active_speech_buf.clear();
-                    continuous_sliced_samples = 0;
-                    next_partial_at = PARTIAL_TRIGGER_SAMPLES;
-                    if tail_samples.len() >= (TARGET_SAMPLE_RATE as usize / 4) {
-                        let _ = job_tx.try_send(InferenceJob::Segment {
-                            samples: tail_samples,
-                            is_partial: false,
-                        });
-                    }
-                }
+                shared.lock().enrollment_buffer.extend_from_slice(&mono);
+            } else if !is_paused.load(Ordering::Relaxed) {
+                let _ = job_tx.send(WorkerJob::Audio(mono));
             }
         };
 
@@ -382,10 +296,7 @@ impl AudioPipeline {
         let stream = match sample_format {
             SampleFormat::F32 => device.build_input_stream(
                 &stream_config,
-                move |data: &[f32], _| {
-                    let mono = downmix_and_resample_f32(data, channels, input_sr);
-                    process_mono_16k(&mono);
-                },
+                move |data: &[f32], _| on_audio(data),
                 err_fn,
                 None,
             )?,
@@ -393,8 +304,7 @@ impl AudioPipeline {
                 &stream_config,
                 move |data: &[i16], _| {
                     let f32_buf: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
-                    let mono = downmix_and_resample_f32(&f32_buf, channels, input_sr);
-                    process_mono_16k(&mono);
+                    on_audio(&f32_buf);
                 },
                 err_fn,
                 None,
@@ -406,8 +316,7 @@ impl AudioPipeline {
                         .iter()
                         .map(|&s| (s as f32 - 32768.0) / 32768.0)
                         .collect();
-                    let mono = downmix_and_resample_f32(&f32_buf, channels, input_sr);
-                    process_mono_16k(&mono);
+                    on_audio(&f32_buf);
                 },
                 err_fn,
                 None,
@@ -436,6 +345,7 @@ impl AudioPipeline {
 
     pub fn pause_listening(&self) -> PipelineStatus {
         self.is_paused.store(true, Ordering::SeqCst);
+        let _ = self.job_tx.send(WorkerJob::FlushAudio);
         let st = {
             let mut guard = self.shared.lock();
             guard.status.is_paused = true;
@@ -465,6 +375,7 @@ impl AudioPipeline {
         self.is_listening.store(false, Ordering::SeqCst);
         self.is_paused.store(false, Ordering::SeqCst);
         *self.capture.lock() = None;
+        let _ = self.job_tx.send(WorkerJob::FlushAudio);
         let _ = self.app.emit("tasbeeh://audio-level", 0.0f32);
 
         let st = {
@@ -529,7 +440,7 @@ impl AudioPipeline {
 
         let (tx, rx) = bounded(1);
         self.job_tx
-            .send(InferenceJob::EnrollAudio {
+            .send(WorkerJob::EnrollAudio {
                 samples: captured,
                 append_condition,
                 existing,
@@ -566,7 +477,7 @@ impl AudioPipeline {
 
     pub fn shutdown(&self) {
         self.stop_listening();
-        let _ = self.job_tx.try_send(InferenceJob::Shutdown);
+        let _ = self.job_tx.send(WorkerJob::Shutdown);
     }
 
     pub fn report_false_positive(&self, clip_id: u64) -> Result<FeedbackReportResult> {
@@ -705,7 +616,7 @@ fn run_ai_worker(
     db: Database,
     app: AppHandle,
     shared: Arc<Mutex<SharedRuntime>>,
-    job_rx: Receiver<InferenceJob>,
+    job_rx: Receiver<WorkerJob>,
 ) {
     let initial_settings = shared.lock().settings.clone();
     let mut engine = match AiEngine::load(&paths, &initial_settings) {
@@ -741,14 +652,77 @@ fn run_ai_worker(
         }
     };
 
-    let mut speaker_rolling: Vec<f32> = Vec::with_capacity(SPEAKER_ROLLING_SAMPLES + 16_000);
-    let mut last_verified_at: Option<Instant> = None;
-    let mut burst_counted: HashMap<i64, i64> = HashMap::new();
+    let reporter = Reporter { db, app, shared: Arc::clone(&shared) };
+    let verifier = spawn_verifier(reporter.clone());
+    let mut listener = TasbeehListener::new(&paths, &initial_settings).ok();
+    let mut results: Vec<Recognition> = Vec::new();
 
-    while let Ok(job) = job_rx.recv() {
+    while let Ok(first) = job_rx.recv() {
+        // Take everything already queued as one batch: after a slow moment the listener catches up
+        // with a single decode instead of working through a backlog.
+        let mut audio: Vec<f32> = Vec::new();
+        let mut next = Some(first);
+        let mut control = None;
+        while let Some(job) = next.take() {
+            match job {
+                WorkerJob::Audio(chunk) => {
+                    audio.extend_from_slice(&chunk);
+                    next = job_rx.try_recv().ok();
+                }
+                other => control = Some(other),
+            }
+        }
+
+        let (settings, dhikrs, voice_profile) = {
+            let guard = shared.lock();
+            (
+                guard.settings.clone(),
+                guard.active_dhikrs.clone(),
+                guard.voice_profile.clone(),
+            )
+        };
+        if let (Some(eng), Some(live)) = (engine.as_mut(), listener.as_mut()) {
+            let mut ctx = ListenContext {
+                engine: eng,
+                settings: &settings,
+                dhikrs: &dhikrs,
+                voice_profile: voice_profile.as_ref(),
+            };
+            live.push(&audio, &mut ctx, &mut results);
+            if matches!(control, Some(WorkerJob::FlushAudio)) {
+                live.flush(&mut ctx, &mut results);
+            } else {
+                live.poll(&mut ctx, &mut results);
+            }
+            for result in results.drain(..) {
+                let verify = wants_verification(eng, &result);
+                let samples = verify.then(|| result.samples.clone());
+                let job = samples.zip(eng.whisper_turbo.clone()).map(|(samples, whisper)| VerifyJob {
+                    whisper,
+                    samples,
+                    already: result.utterance_hits.clone(),
+                    speaker_similarity: result.speaker_similarity,
+                    dhikrs: dhikrs.clone(),
+                    settings: settings.clone(),
+                });
+                reporter.publish(result, &settings);
+                if let Some(job) = job {
+                    // Busy verifier: skip this second opinion rather than fall behind.
+                    let _ = verifier.try_send(job);
+                }
+            }
+        }
+
+        let Some(job) = control else { continue };
         match job {
-            InferenceJob::Shutdown => break,
-            InferenceJob::ReloadEngine { settings, reply } => {
+            WorkerJob::Shutdown => break,
+            WorkerJob::Audio(_) | WorkerJob::FlushAudio => {}
+            WorkerJob::ResetListener => {
+                if let Ok(rebuilt) = TasbeehListener::new(&paths, &settings) {
+                    listener = Some(rebuilt);
+                }
+            }
+            WorkerJob::ReloadEngine { settings, reply } => {
                 match AiEngine::load(&paths, &settings) {
                     Ok(new_eng) => {
                         let info = (
@@ -763,7 +737,7 @@ fn run_ai_worker(
                     }
                 }
             }
-            InferenceJob::EnrollAudio {
+            WorkerJob::EnrollAudio {
                 samples,
                 append_condition,
                 existing,
@@ -776,364 +750,138 @@ fn run_ai_worker(
                 let res = compute_enrolled_profile(eng, &samples, append_condition, existing);
                 let _ = reply.send(res);
             }
-            InferenceJob::Segment {
-                samples,
-                is_partial,
-            } => {
-                let Some(eng) = engine.as_mut() else {
-                    continue;
-                };
-
-                let (settings, dhikrs, voice_profile) = {
-                    let guard = shared.lock();
-                    (
-                        guard.settings.clone(),
-                        guard.active_dhikrs.clone(),
-                        guard.voice_profile.clone(),
-                    )
-                };
-
-                // 0. Universal Audio Preprocessing (80Hz High-Pass + Whisper AGC + GTCRN Denoiser)
-                let clean_samples = eng.enhance_audio(&samples, settings.denoiser_enabled);
-
-                // 1. Universal ReDimNet2-B3 Multi-Condition Speaker Verification + Sticky Lock
-                let mut speaker_sim = 1.0f32;
-                let mut speaker_accepted = true;
-                let expected_dim = eng.speaker_embedding_dim();
-
-                if settings.speaker_verification_enabled {
-                    if let Some(profile) = voice_profile.as_ref() {
-                        let protos: Vec<Vec<f32>> = profile
-                            .all_prototypes()
-                            .into_iter()
-                            .filter(|p| p.len() == expected_dim)
-                            .collect();
-
-                        if !protos.is_empty() {
-                            speaker_rolling.extend_from_slice(&clean_samples);
-                            if speaker_rolling.len() > SPEAKER_ROLLING_SAMPLES {
-                                let excess = speaker_rolling.len() - SPEAKER_ROLLING_SAMPLES;
-                                speaker_rolling.drain(..excess);
-                            }
-                            let sv_window = if clean_samples.len() >= (TARGET_SAMPLE_RATE as usize * 18) / 10 {
-                                &clean_samples[..]
-                            } else {
-                                &speaker_rolling[..]
-                            };
-
-                            if let Some(emb) = eng.extract_speaker_embedding(sv_window) {
-                                let (raw_sim, z_score) =
-                                    eng.verify_speaker_prototypes(&emb, &protos);
-                                speaker_sim = raw_sim;
-
-                                let lock_active = last_verified_at.is_some_and(|t| {
-                                    t.elapsed() < Duration::from_secs(STICKY_SPEAKER_LOCK_SECS)
-                                });
-
-                                let base_thr = settings.speaker_threshold.clamp(0.30, 0.85);
-                                let strong_match = raw_sim >= base_thr
-                                    || (z_score >= 2.25 && raw_sim >= (base_thr - 0.06).max(0.34));
-
-                                if strong_match {
-                                    speaker_accepted = true;
-                                    last_verified_at = Some(Instant::now());
-                                } else if lock_active && raw_sim >= (base_thr - 0.10).max(0.34) {
-                                    // Sticky Speaker Lock keeps short consecutive tasbeeh utterances alive!
-                                    speaker_accepted = true;
-                                } else {
-                                    speaker_accepted = false;
-                                    if raw_sim < 0.28 {
-                                        last_verified_at = None;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 2. Level-1 FastConformer-CTC (Prefix Beam Search + Active-Wird Hotwords)
-                //    + Level-2 Whisper Large-v3-Turbo (809M Deep Arabic LM Verifier / Pro Mode)
-                let mut transcript = String::new();
-                let mut latency_ms = 0u64;
-                let mut delta_hits: Vec<DhikrHit> = Vec::new();
-                let mut asr_conf: Option<f32> = None;
-                let mut decision_source;
-
-                if speaker_accepted {
-                    let hotword_phrases: Vec<String> = dhikrs
-                        .iter()
-                        .filter(|d| d.is_enabled)
-                        .flat_map(|d| {
-                            std::iter::once(d.canonical_phrase.clone())
-                                .chain(d.aliases.iter().cloned())
-                        })
-                        .collect();
-
-                    let pure_turbo_final =
-                        !is_partial && eng.active_engine == "whisper_turbo" && eng.has_turbo_verifier();
-
-                    let mut total_hits: Vec<DhikrHit>;
-
-                    if pure_turbo_final {
-                        if let Some((turbo_text, turbo_ms)) = eng.transcribe_turbo_verifier(&clean_samples) {
-                            transcript = turbo_text;
-                            latency_ms = turbo_ms;
-                            asr_conf = Some(0.92);
-                            if transcript.is_empty() {
-                                decision_source = "low-conf-reject".to_string();
-                                total_hits = Vec::new();
-                            } else if is_pure_casual_filler_transcript(&transcript, &dhikrs) {
-                                decision_source = "filler-veto".to_string();
-                                total_hits = Vec::new();
-                            } else {
-                                let turbo_hits =
-                                    match_dhikrs(&transcript, &dhikrs, settings.fuzzy_match_threshold);
-                                if !turbo_hits.is_empty() {
-                                    decision_source = "whisper-turbo-pro".to_string();
-                                    total_hits = turbo_hits;
-                                } else {
-                                    decision_source = "ignored-speech".to_string();
-                                    total_hits = Vec::new();
-                                }
-                            }
-                        } else {
-                            decision_source = "low-conf-reject".to_string();
-                            total_hits = Vec::new();
-                        }
-                    } else {
-                        let fc_res = eng.transcribe_universal(&clean_samples, &hotword_phrases);
-                        transcript = fc_res.text.clone();
-                        latency_ms = fc_res.latency_ms;
-                        asr_conf = Some(fc_res.mean_confidence);
-
-                        total_hits = if transcript.is_empty()
-                            || fc_res.mean_confidence < MIN_ASR_RESCUE_CONFIDENCE
-                        {
-                            decision_source = "low-conf-reject".to_string();
-                            Vec::new()
-                        } else if is_pure_casual_filler_transcript(&transcript, &dhikrs) {
-                            decision_source = "filler-veto".to_string();
-                            Vec::new()
-                        } else {
-                            let direct_hits = if fc_res.mean_confidence >= MIN_ASR_DIRECT_CONFIDENCE {
-                                match_dhikrs(&transcript, &dhikrs, settings.fuzzy_match_threshold)
-                            } else {
-                                Vec::new()
-                            };
-
-                            if !direct_hits.is_empty() {
-                                decision_source = "fastconformer".to_string();
-                                direct_hits
-                            } else if !is_partial && clean_samples.len() <= MAX_PARTIAL_WINDOW_SAMPLES {
-                                // Open-vocabulary CTC Forward LLR Rescue (now also rescues low-confidence whispers >= 0.26!)
-                                if let Some(rescued) = rescue_via_ctc_llr(eng, &fc_res, &dhikrs) {
-                                    decision_source = "ctc-open-vocab".to_string();
-                                    vec![rescued]
-                                } else if fc_res.mean_confidence < MIN_ASR_DIRECT_CONFIDENCE {
-                                    decision_source = "low-conf-reject".to_string();
-                                    Vec::new()
-                                } else {
-                                    decision_source = "ignored-speech".to_string();
-                                    Vec::new()
-                                }
-                            } else if fc_res.mean_confidence < MIN_ASR_DIRECT_CONFIDENCE {
-                                decision_source = "low-conf-reject".to_string();
-                                Vec::new()
-                            } else {
-                                decision_source = "ignored-speech".to_string();
-                                Vec::new()
-                            }
-                        };
-
-                        // Level-2 Pro Hybrid Deep Arabic Verifier (Whisper Large-v3-Turbo 809M):
-                        // Runs automatically on finalized clips when FastConformer missed or was unsure,
-                        // giving instant <120ms speed on clear tasbeeh + 809M Arabic LM rescue on hard clips!
-                        let wants_pro_verify = !is_partial
-                            && eng.active_engine == "pro_hybrid"
-                            && eng.has_turbo_verifier()
-                            && clean_samples.len() >= 5_600
-                            && clean_samples.len() <= PRO_TURBO_MAX_SAMPLES
-                            && compute_rms(&clean_samples) >= 0.004
-                            && ((total_hits.is_empty()
-                                && !(decision_source == "filler-veto"
-                                    && fc_res.mean_confidence >= 0.72))
-                                || fc_res.mean_confidence < 0.56);
-
-                        if wants_pro_verify {
-                            if let Some((turbo_text, turbo_ms)) =
-                                eng.transcribe_turbo_verifier(&clean_samples)
-                            {
-                                latency_ms = latency_ms.saturating_add(turbo_ms);
-                                if !turbo_text.is_empty()
-                                    && !is_pure_casual_filler_transcript(&turbo_text, &dhikrs)
-                                {
-                                    let turbo_hits = match_dhikrs(
-                                        &turbo_text,
-                                        &dhikrs,
-                                        settings.fuzzy_match_threshold,
-                                    );
-                                    let fc_count: i64 = total_hits.iter().map(|h| h.count).sum();
-                                    let turbo_count: i64 =
-                                        turbo_hits.iter().map(|h| h.count).sum();
-                                    if turbo_count > fc_count {
-                                        transcript = turbo_text;
-                                        total_hits = turbo_hits;
-                                        decision_source = "whisper-turbo-pro".to_string();
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    for mut hit in total_hits {
-                        let already = *burst_counted.get(&hit.dhikr_id).unwrap_or(&0);
-                        if hit.count > already {
-                            let delta = hit.count - already;
-                            burst_counted.insert(hit.dhikr_id, hit.count);
-                            hit.count = delta;
-                            if let Ok(maybe_celebration) = db.record_tasbeeh(
-                                hit.dhikr_id,
-                                delta,
-                                1,
-                                &transcript,
-                                speaker_sim,
-                                settings.celebrations_enabled,
-                            ) {
-                                if let Some(cel) = maybe_celebration {
-                                    crate::show_celebration_overlay(&app, &cel);
-                                }
-                            }
-                            delta_hits.push(hit);
-                        }
-                    }
-                } else {
-                    decision_source = "speaker-rejected".to_string();
-                }
-
-                // Store finalized audio segments in rolling memory buffer for 1-click user mistake feedback
-                let clip_id = if !is_partial && samples.len() >= (TARGET_SAMPLE_RATE as usize / 4) {
-                    let id = NEXT_CLIP_ID.fetch_add(1, Ordering::Relaxed);
-                    let mut guard = shared.lock();
-                    if guard.recent_clips.len() >= MAX_RECENT_CLIPS {
-                        guard.recent_clips.pop_front();
-                    }
-                    guard.recent_clips.push_back(CapturedClip {
-                        clip_id: id,
-                        samples_16k: samples,
-                        transcript: transcript.clone(),
-                        hits: delta_hits.clone(),
-                        already_reported: false,
-                    });
-                    Some(id)
-                } else {
-                    None
-                };
-
-                if !is_partial {
-                    burst_counted.clear();
-                }
-
-                // Emit event for final segments OR any partial segment that produced live delta hits
-                if !is_partial || !delta_hits.is_empty() {
-                    {
-                        shared.lock().status.last_latency_ms = latency_ms;
-                    }
-                    let ev = RecognitionEvent {
-                        clip_id,
-                        timestamp: Local::now().format("%H:%M:%S").to_string(),
-                        transcript,
-                        speaker_similarity: speaker_sim,
-                        speaker_accepted,
-                        latency_ms,
-                        is_partial,
-                        classifier_confidence: asr_conf,
-                        decision_source,
-                        hits: delta_hits,
-                    };
-                    let _ = app.emit("tasbeeh://speech-processed", &ev);
-                }
-            }
         }
     }
 }
 
-/// Open-vocabulary CTC Forward LLR Rescue:
-/// Works identically for ANY built-in OR brand-new user-added dhikr with ZERO retraining.
-/// Rescues a slightly degraded Bluetooth/whisper utterance ONLY when:
-/// 1. The CTC acoustic lattice strongly supports the dhikr (LLR >= -0.36)
-/// 2. It beats the 2nd-best active dhikr AND all common everyday "Allah" fillers by >= 0.22
-/// 3. The decoded text length is consistent with a single dhikr utterance (prevents long-sentence FPs).
-fn rescue_via_ctc_llr(
-    eng: &AiEngine,
-    fc_res: &FastConformerResult,
-    active_dhikrs: &[DhikrItem],
-) -> Option<DhikrHit> {
-    if fc_res.log_probs.is_empty() || active_dhikrs.is_empty() {
-        return None;
-    }
-    let norm_tx = normalize_arabic(&fc_res.text);
-    let tx_chars = norm_tx.chars().count();
-    if tx_chars < 4 {
-        return None;
-    }
+/// Saves counts, keeps the clip for one-click corrections, and notifies the UI.
+#[derive(Clone)]
+struct Reporter {
+    db: Database,
+    app: AppHandle,
+    shared: Arc<Mutex<SharedRuntime>>,
+}
 
-    let mut scores: Vec<(&DhikrItem, f32)> = Vec::new();
-    for d in active_dhikrs.iter().filter(|x| x.is_enabled) {
-        let mut best_for_d = -10.0f32;
-        let candidates = std::iter::once(d.canonical_phrase.as_str())
-            .chain(d.aliases.iter().map(String::as_str));
-        for phrase in candidates {
-            let p_chars = normalize_arabic(phrase).chars().count();
-            // Length ratio guard: only rescue when utterance length is comparable to the dhikr
-            if p_chars == 0 || tx_chars * 2 < p_chars || tx_chars > p_chars * 2 + 4 {
-                continue;
-            }
-            let llr = eng.score_phrase_ctc_llr(fc_res, phrase);
-            if llr > best_for_d {
-                best_for_d = llr;
+impl Reporter {
+    fn publish(&self, result: Recognition, settings: &AppSettings) {
+        for hit in &result.hits {
+            if let Ok(Some(celebration)) = self.db.record_tasbeeh(
+                hit.dhikr_id,
+                hit.count,
+                1,
+                &result.transcript,
+                result.speaker_similarity,
+                settings.celebrations_enabled,
+            ) {
+                crate::show_celebration_overlay(&self.app, &celebration);
             }
         }
-        if best_for_d > -9.0 {
-            scores.push((d, best_for_d));
+
+        let clip_id = NEXT_CLIP_ID.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut guard = self.shared.lock();
+            guard.status.last_latency_ms = result.latency_ms;
+            if guard.recent_clips.len() >= MAX_RECENT_CLIPS {
+                guard.recent_clips.pop_front();
+            }
+            guard.recent_clips.push_back(CapturedClip {
+                clip_id,
+                samples_16k: result.samples,
+                transcript: result.transcript.clone(),
+                hits: result.hits.clone(),
+                already_reported: false,
+            });
         }
-    }
 
-    scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let (best_dhikr, best_llr) = *scores.first()?;
-    if best_llr < CTC_RESCUE_MIN_LLR {
-        return None;
+        let event = RecognitionEvent {
+            clip_id: Some(clip_id),
+            timestamp: Local::now().format("%H:%M:%S").to_string(),
+            transcript: result.transcript,
+            speaker_similarity: result.speaker_similarity,
+            speaker_accepted: result.speaker_accepted,
+            latency_ms: result.latency_ms,
+            // Live counts are settled, not previews: each one has its own clip and can be corrected.
+            is_partial: false,
+            classifier_confidence: Some(result.confidence),
+            decision_source: result.decision.to_string(),
+            hits: result.hits,
+        };
+        let _ = self.app.emit("tasbeeh://speech-processed", &event);
     }
+}
 
-    let second_llr = scores.get(1).map(|x| x.1).unwrap_or(-5.0);
-    if best_llr - second_llr < CTC_RESCUE_MIN_MARGIN {
-        return None;
+struct VerifyJob {
+    whisper: SharedWhisper,
+    samples: Vec<f32>,
+    already: Vec<DhikrHit>,
+    speaker_similarity: f32,
+    dhikrs: Vec<DhikrItem>,
+    settings: AppSettings,
+}
+
+fn wants_verification(eng: &AiEngine, result: &Recognition) -> bool {
+    if !result.is_final
+        || !result.speaker_accepted
+        || !result.covers_utterance
+        || !(VERIFY_MIN_SAMPLES..=VERIFY_MAX_SAMPLES).contains(&result.samples.len())
+        || compute_rms(&result.samples) < VERIFY_MIN_RMS
+    {
+        return false;
     }
-
-    // Compete against everyday "Allah" fillers in CTC lattice so "والله / إن شاء الله" NEVER rescue!
-    const FILLER_COMPETITORS: &[&str] = &[
-        "والله",
-        "إن شاء الله",
-        "ما شاء الله",
-        "بسم الله",
-        "يا الله",
-        "الله يعطيك العافية",
-        "الله يهديك",
-        "الله يسلمك",
-    ];
-    for filler in FILLER_COMPETITORS {
-        let f_llr = eng.score_phrase_ctc_llr(fc_res, filler);
-        if f_llr + 0.15 >= best_llr {
-            return None;
+    let certain_filler =
+        result.decision == "filler-veto" && result.confidence >= VERIFY_FILLER_CERTAIN;
+    match eng.active_engine.as_str() {
+        "whisper_turbo" => true,
+        "pro_hybrid" => {
+            (result.utterance_hits.is_empty() && !certain_filler)
+                || result.confidence < VERIFY_BELOW_CONFIDENCE
         }
+        _ => false,
     }
+}
 
-    Some(DhikrHit {
-        dhikr_id: best_dhikr.id,
-        display_name: best_dhikr.display_name.clone(),
-        count: 1,
-        confidence: (1.0 + best_llr).clamp(0.60, 0.99),
-        matched_text: fc_res.text.clone(),
-    })
+/// Whisper needs seconds per clip on a CPU, so it runs beside live counting and only adds what was missed.
+fn spawn_verifier(reporter: Reporter) -> Sender<VerifyJob> {
+    let (tx, rx) = bounded::<VerifyJob>(1);
+    let spawned = thread::Builder::new()
+        .name("tasbeeh-whisper-verifier".into())
+        .spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let started = Instant::now();
+                let clean = crate::ai::fastconformer::preprocess_audio_for_speech(&job.samples);
+                let text = job.whisper.lock().transcribe(TARGET_SAMPLE_RATE as i32, &clean);
+                if text.is_empty() || is_pure_casual_filler_transcript(&text, &job.dhikrs) {
+                    continue;
+                }
+                let mut hits = match_dhikrs(&text, &job.dhikrs, job.settings.fuzzy_match_threshold);
+                for hit in &mut hits {
+                    let counted = job.already.iter().find(|h| h.dhikr_id == hit.dhikr_id);
+                    hit.count -= counted.map_or(0, |h| h.count);
+                }
+                hits.retain(|h| h.count > 0);
+                if hits.is_empty() {
+                    continue;
+                }
+                let result = Recognition {
+                    utterance_hits: hits.clone(),
+                    hits,
+                    transcript: text,
+                    confidence: 0.92,
+                    decision: "whisper-turbo-pro",
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    is_final: true,
+                    speaker_similarity: job.speaker_similarity,
+                    speaker_accepted: true,
+                    samples: job.samples,
+                    covers_utterance: true,
+                };
+                reporter.publish(result, &job.settings);
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("[AI] Whisper verifier thread unavailable: {err}");
+    }
+    tx
 }
 
 fn compute_enrolled_profile(
@@ -1211,62 +959,6 @@ fn compute_enrolled_profile(
         sample_count: total_samples,
         updated_at_utc: Utc::now().to_rfc3339(),
     })
-}
-
-fn downmix_and_resample_f32(interleaved: &[f32], channels: usize, input_sr: u32) -> Vec<f32> {
-    let ch = channels.max(1);
-    let frames = interleaved.len() / ch;
-    if frames == 0 {
-        return Vec::new();
-    }
-
-    let mut mono = Vec::with_capacity(frames);
-    for f in 0..frames {
-        let mut sum = 0.0f32;
-        for c in 0..ch {
-            sum += interleaved[f * ch + c];
-        }
-        mono.push(sum / ch as f32);
-    }
-
-    if input_sr == TARGET_SAMPLE_RATE || input_sr == 0 {
-        return mono;
-    }
-
-    let ratio = input_sr as f64 / TARGET_SAMPLE_RATE as f64;
-    let out_len = ((mono.len() as f64) / ratio).round().max(1.0) as usize;
-    let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let src_pos = (i as f64) * ratio;
-        let idx0 = (src_pos.floor() as usize).min(mono.len() - 1);
-        let idx1 = (idx0 + 1).min(mono.len() - 1);
-        let frac = (src_pos - idx0 as f64) as f32;
-        out.push(mono[idx0] * (1.0 - frac) + mono[idx1] * frac);
-    }
-    out
-}
-
-/// Finds the lowest-energy 40ms breath valley inside `[search_start..search_end]` so continuous
-/// multi-repetition tasbeeh slices cleanly right between two repetitions instead of mid-word.
-fn find_energy_valley(samples: &[f32], search_start: usize, search_end: usize) -> usize {
-    const WIN: usize = 640; // 40ms at 16kHz
-    const STEP: usize = 160; // 10ms hop
-    let end = search_end.min(samples.len());
-    if end <= search_start + WIN {
-        return end.min(samples.len());
-    }
-    let mut best_idx = search_start + WIN / 2;
-    let mut best_energy = f32::INFINITY;
-    let mut pos = search_start;
-    while pos + WIN <= end {
-        let e = compute_rms(&samples[pos..pos + WIN]);
-        if e < best_energy {
-            best_energy = e;
-            best_idx = pos + WIN / 2;
-        }
-        pos += STEP;
-    }
-    best_idx
 }
 
 fn write_pcm16_wav(path: &Path, samples_16k: &[f32], sample_rate: u32) -> Result<()> {
