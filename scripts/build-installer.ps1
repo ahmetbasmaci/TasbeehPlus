@@ -29,6 +29,9 @@ try {
 } finally {
     Pop-Location
 }
-Get-ChildItem (Join-Path $Tauri "target\release\bundle\nsis\*-setup.exe") | ForEach-Object {
-    Write-Host ("[DONE] {0} ({1:N0} MB)" -f $_.FullName, ($_.Length / 1MB)) -ForegroundColor Green
-}
+# Every release carries this same file name: the site's download button asks GitHub for it in the latest release.
+$Version = (Get-Content (Join-Path $Tauri "tauri.conf.json") -Raw | ConvertFrom-Json).version
+$Nsis = Join-Path $Tauri "target\release\bundle\nsis"
+$Setup = Join-Path $Nsis "TasbeehPlus-setup.exe"
+Copy-Item (Join-Path $Nsis "TasbeehPlus_${Version}_x64-setup.exe") $Setup -Force
+Write-Host ("[DONE] v{0}: {1} ({2:N0} MB)" -f $Version, $Setup, ((Get-Item $Setup).Length / 1MB)) -ForegroundColor Green

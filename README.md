@@ -54,6 +54,17 @@ TasbeehPlus/
 
 ---
 
+## إصدار نسخة جديدة
+
+كل نسخة إصدار مستقل على GitHub له رقم وتاج، والنسخ القديمة تبقى. زر التحميل في [الموقع](https://tasbeehplus.pages.dev) يفتح دائماً الإصدار المعلَّم **Latest**.
+
+1. `scripts\set-version.ps1 2.1.0` يغيّر الرقم في كل الملفات.
+2. `scripts\build-app.ps1` ثم `scripts\build-installer.ps1`.
+3. commit ثم push.
+4. إصدار جديد على GitHub بتاج `v2.1.0`، ومعه الملف `TasbeehPlus-setup.exe` بهذا الاسم نفسه، من غير تعليمه Pre-release.
+
+---
+
 ## التشغيل والبناء عبر مركز التحكم (`TasbeehPlus.bat`)
 
 ```bat

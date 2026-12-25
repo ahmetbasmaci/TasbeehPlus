@@ -180,7 +180,10 @@ export function LandingPage() {
           <DownloadButton />
         </section>
       </main>
-      <footer className="border-t border-line py-6 text-center">
+      <footer className="flex flex-wrap justify-center gap-2 border-t border-line py-6">
+        <ButtonLink variant="quiet" href={`${REPO}/releases`}>
+          {text.versions}
+        </ButtonLink>
         <ButtonLink variant="quiet" href={REPO}>
           {text.source}
         </ButtonLink>
