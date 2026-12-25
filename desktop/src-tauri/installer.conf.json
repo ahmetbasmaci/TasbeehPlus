@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["nsis"],
+    "publisher": "TasbeehPlus",
+    "shortDescription": "عدّاد أذكار بالصوت، يعمل بلا إنترنت",
+    "resources": {
+      "target/installer-files/": "./",
+      "../../models/fastconformer-ar/model.int8.onnx": "models/fastconformer-ar/model.int8.onnx",
+      "../../models/fastconformer-ar/tokens.txt": "models/fastconformer-ar/tokens.txt",
+      "../../models/fastconformer-ar/fbank_mel_80.bin": "models/fastconformer-ar/fbank_mel_80.bin",
+      "../../models/vad/ten-vad.onnx": "models/vad/ten-vad.onnx",
+      "../../models/vad/silero_vad.onnx": "models/vad/silero_vad.onnx",
+      "../../models/denoiser/gtcrn_simple.onnx": "models/denoiser/gtcrn_simple.onnx",
+      "../../models/speaker/redimnet2_b3.onnx": "models/speaker/redimnet2_b3.onnx",
+      "../../models/speaker/imposter_cohort.bin": "models/speaker/imposter_cohort.bin"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "embedBootstrapper" },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Arabic"],
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  }
+}

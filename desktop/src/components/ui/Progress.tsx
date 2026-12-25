@@ -44,6 +44,27 @@ export function ProgressBar({ value, target, label, thin = false, plain = false 
   );
 }
 
+/** Where you are in a short sequence of screens. */
+export function StepDots({ label, step, total }: { label: string; step: number; total: number }) {
+  return (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={1}
+      aria-valuemax={total}
+      aria-valuenow={step + 1}
+      className="flex items-center gap-2"
+    >
+      {Array.from({ length: total }, (_, i) => (
+        <span
+          key={i}
+          className={cx('h-2 rounded-pill transition-all duration-300 ease-settle', i === step ? 'w-6 bg-accent-fill' : 'w-2 bg-field-line')}
+        />
+      ))}
+    </div>
+  );
+}
+
 const BEADS = 33;
 const VIEW = 360;
 const RADIUS = 164;

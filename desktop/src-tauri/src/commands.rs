@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::audio::pipeline::AudioPipeline;
 use crate::domain::{
     AppSettings, AudioDeviceInfo, CelebrationPayload, DashboardSnapshot, FeedbackReportResult,
-    HudSettings, PipelineStatus, ReminderPayload, StatsReport, UndoResult,
+    HabitsReport, HudSettings, PipelineStatus, ReminderPayload, StatsReport, UndoResult,
 };
 use crate::hotkey::HotkeyManager;
 use crate::storage::db::Database;
@@ -48,9 +48,7 @@ pub fn save_settings(
     state: State<'_, AppState>,
 ) -> Result<PipelineStatus, String> {
     let prev = state.db.get_settings().unwrap_or_default();
-    if prev.hud.toggle_shortcut != settings.hud.toggle_shortcut {
-        state.hotkeys.update_shortcut(&settings.hud.toggle_shortcut)?;
-    }
+    state.hotkeys.apply(&prev.hud, &settings.hud)?;
     let hud_clone = settings.hud.clone();
     let settings_clone = settings.clone();
     let st = state
@@ -75,9 +73,7 @@ pub fn update_hud_settings(
 ) -> Result<AppSettings, String> {
     hud.opacity = hud.opacity.clamp(0.25, 1.0);
     let mut settings = state.db.get_settings().map_err(|e| e.to_string())?;
-    if settings.hud.toggle_shortcut != hud.toggle_shortcut {
-        state.hotkeys.update_shortcut(&hud.toggle_shortcut)?;
-    }
+    state.hotkeys.apply(&settings.hud, &hud)?;
     settings.hud = hud.clone();
     state
         .db
@@ -194,14 +190,7 @@ pub fn lock_hud_current_position(
     state: State<'_, AppState>,
 ) -> Result<AppSettings, String> {
     let mut settings = state.db.get_settings().map_err(|e| e.to_string())?;
-    if let Some(win) = app.get_webview_window("hud") {
-        if let (Ok(pos), Ok(Some(mon))) = (win.outer_position(), win.primary_monitor()) {
-            let scale = mon.scale_factor();
-            settings.hud.position = "custom".to_string();
-            settings.hud.custom_x = Some(pos.x as f64 / scale);
-            settings.hud.custom_y = Some(pos.y as f64 / scale);
-        }
-    }
+    crate::hotkey::keep_current_position(&app, &mut settings.hud);
     settings.hud.click_through = true;
     state
         .db
@@ -407,6 +396,11 @@ pub fn report_missed_dhikr(
 }
 
 #[tauri::command]
+pub fn get_habits_report(state: State<'_, AppState>) -> Result<HabitsReport, String> {
+    state.db.get_habits_report().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn restore_wird_goal(
     goal_id: i64,
     app: AppHandle,
@@ -424,12 +418,4 @@ pub fn undo_last_count(dhikr_id: Option<i64>, app: AppHandle, state: State<'_, A
     let undone = state.db.undo_last_count(dhikr_id).map_err(|e| e.to_string())?;
     let _ = app.emit("tasbeeh://snapshot-updated", &undone.snapshot);
     Ok(undone)
-}
-
-/// Saves every day's counts as a spreadsheet file and shows it in Explorer.
-#[tauri::command]
-pub fn export_counts(state: State<'_, AppState>) -> Result<String, String> {
-    let file = state.db.export_counts().map_err(|e| e.to_string())?;
-    let _ = std::process::Command::new("explorer").arg("/select,").arg(&file).spawn();
-    Ok(file.display().to_string())
 }

@@ -21,6 +21,8 @@ use crate::config::AppPaths;
 use crate::domain::{CelebrationPayload, HudSettings, ReminderPayload};
 use crate::storage::db::Database;
 
+/// The floating counter shows this many wirds and scrolls the rest, so it never grows with the list.
+const HUD_VISIBLE_WIRDS: usize = 3;
 static HUD_PROGRAMMATIC_MOVE: AtomicBool = AtomicBool::new(false);
 static HUD_MOVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -86,7 +88,7 @@ pub fn sync_hud_window(app: &AppHandle, hud: &HudSettings, active_wird_count: us
             "minimal" => (286.0, 62.0),
             "compact" => (388.0, 118.0),
             _ => {
-                let wird_rows = if hud.show_wirds { active_wird_count.clamp(1, 5) } else { 0 };
+                let wird_rows = if hud.show_wirds { active_wird_count.clamp(1, HUD_VISIBLE_WIRDS) } else { 0 };
                 (340.0, 92.0 + 35.0 * wird_rows as f64)
             }
         }
@@ -164,7 +166,7 @@ pub fn run() {
             let startup_settings = db_for_setup.get_settings().unwrap_or_default();
             let hotkeys = hotkey::HotkeyManager::start(
                 handle.clone(),
-                startup_settings.hud.toggle_shortcut.clone(),
+                &startup_settings.hud,
             );
 
             // CRITICAL: Register AppState IMMEDIATELY before any WebView2 window or tray callback
@@ -206,7 +208,6 @@ pub fn run() {
             )?;
 
             let pipeline_tray = Arc::clone(&pipeline);
-            let db_tray = db_for_setup.clone();
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("تسبيح بلس")
@@ -218,46 +219,8 @@ pub fn run() {
                             let _ = win.set_focus();
                         }
                     }
-                    "toggle_hud" => {
-                        let mut settings = db_tray.get_settings().unwrap_or_default();
-                        settings.hud.enabled = !settings.hud.enabled;
-                        let _ = db_tray.save_settings(&settings);
-                        pipeline_tray.set_hud_settings(settings.hud.clone());
-                        let wird_count = db_tray
-                            .get_active_wird_dhikrs()
-                            .map(|w| w.len())
-                            .unwrap_or(0);
-                        sync_hud_window(app, &settings.hud, wird_count);
-                        let _ = app.emit("tasbeeh://settings-updated", &settings);
-                    }
-                    "toggle_hud_lock" => {
-                        let mut settings = db_tray.get_settings().unwrap_or_default();
-                        if !settings.hud.click_through {
-                            // Locking: capture current window coordinates if user dragged it
-                            if let Some(win) = app.get_webview_window("hud") {
-                                if let (Ok(pos), Ok(Some(mon))) =
-                                    (win.outer_position(), win.primary_monitor())
-                                {
-                                    let scale = mon.scale_factor();
-                                    settings.hud.position = "custom".to_string();
-                                    settings.hud.custom_x = Some(pos.x as f64 / scale);
-                                    settings.hud.custom_y = Some(pos.y as f64 / scale);
-                                }
-                            }
-                            settings.hud.click_through = true;
-                        } else {
-                            settings.hud.enabled = true;
-                            settings.hud.click_through = false;
-                        }
-                        let _ = db_tray.save_settings(&settings);
-                        pipeline_tray.set_hud_settings(settings.hud.clone());
-                        let wird_count = db_tray
-                            .get_active_wird_dhikrs()
-                            .map(|w| w.len())
-                            .unwrap_or(0);
-                        sync_hud_window(app, &settings.hud, wird_count);
-                        let _ = app.emit("tasbeeh://settings-updated", &settings);
-                    }
+                    "toggle_hud" => hotkey::toggle_hud(app),
+                    "toggle_hud_lock" => hotkey::toggle_hud_lock(app),
                     "toggle" => {
                         let st = pipeline_tray.status();
                         if !st.is_listening {
@@ -324,7 +287,10 @@ pub fn run() {
                         _ => 45,
                     };
                     if last_tick.elapsed() >= Duration::from_secs(interval_mins * 60) {
-                        if let Ok(Some(payload)) = rem_db.build_smart_reminder(idx) {
+                        if let Ok(Some(mut payload)) = rem_db.build_smart_reminder(idx) {
+                            if rem_db.get_habits_report().is_ok_and(|h| h.is_empty_hour(hour as usize)) {
+                                payload.subtitle = "هذه ساعة يقلّ فيها ذكرك عادةً. تسبيحة الآن؟".to_string();
+                            }
                             idx = idx.wrapping_add(1);
                             show_reminder_overlay(&rem_app, &payload);
                         }
@@ -433,7 +399,7 @@ pub fn run() {
             commands::report_missed_dhikr,
             commands::restore_wird_goal,
             commands::undo_last_count,
-            commands::export_counts,
+            commands::get_habits_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TasbeehPlus");

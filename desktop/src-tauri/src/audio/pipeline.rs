@@ -111,6 +111,7 @@ impl AudioPipeline {
             execution_provider: "cpu".to_string(),
             last_latency_ms: 0,
             status_message: "جاري تهيئة المحرك العالمي...".to_string(),
+            accurate_available: paths.has_turbo_whisper_models(),
         };
 
         let shared = Arc::new(Mutex::new(SharedRuntime {

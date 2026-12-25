@@ -141,11 +141,20 @@ export function TrendBars({ label, values }: { label: string; values: readonly n
   );
 }
 
+interface ReorderListProps {
+  rows: readonly { key: number; content: ReactNode }[];
+  /** Rows shown at once; the rest scroll. */
+  visibleRows?: number;
+  /** Back to the first rows when the pointer leaves, for a list that is only glanced at. */
+  returnsToTop?: boolean;
+}
+
 /** Rows that glide to their new place when the order changes, instead of jumping. */
-export function ReorderList({ rows }: { rows: readonly { key: number; content: ReactNode }[] }) {
+export function ReorderList({ rows, visibleRows, returnsToTop = false }: ReorderListProps) {
   const list = useRef<HTMLUListElement>(null);
   const tops = useRef(new Map<string, number>());
   const order = rows.map((r) => r.key).join();
+  const scrolls = visibleRows !== undefined && rows.length > visibleRows;
 
   useLayoutEffect(() => {
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -163,8 +172,23 @@ export function ReorderList({ rows }: { rows: readonly { key: number; content: R
     tops.current = next;
   }, [order]);
 
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const first = el.children[0];
+    const last = scrolls ? el.children[visibleRows - 1] : undefined;
+    el.style.maxHeight =
+      first instanceof HTMLElement && last instanceof HTMLElement
+        ? `${last.offsetTop + last.offsetHeight - first.offsetTop}px`
+        : '';
+  }, [order, scrolls, visibleRows]);
+
   return (
-    <ul ref={list} className="space-y-2">
+    <ul
+      ref={list}
+      onPointerLeave={() => returnsToTop && scrolls && list.current?.scrollTo({ top: 0, behavior: 'smooth' })}
+      className={cx('space-y-2', scrolls && 'overflow-y-auto overscroll-contain pe-2')}
+    >
       {rows.map((r) => (
         <li key={r.key} data-key={r.key}>
           {r.content}

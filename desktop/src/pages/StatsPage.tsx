@@ -16,6 +16,7 @@ import {
 import { APP_STRINGS } from '../constants/strings';
 import { tauriBridge } from '../services/tauriBridge';
 import { useTasbeehStore } from '../store/useTasbeehStore';
+import { HabitsView } from './HabitsView';
 import type { ChartBucket, StatsPeriod, StatsReport } from '../types/models';
 
 const text = APP_STRINGS.stats;
@@ -32,6 +33,12 @@ function localDate(daysAgo: number): string {
   d.setDate(d.getDate() - daysAgo);
   return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
 }
+
+type View = 'period' | 'habits';
+const VIEWS: { value: View; label: string }[] = [
+  { value: 'period', label: text.viewPeriod },
+  { value: 'habits', label: text.viewHabits },
+];
 
 type Shape = 'bars' | 'growth' | 'calendar';
 
@@ -55,6 +62,16 @@ function weekdayAverages(days: ChartBucket[]): ChartBucket[] {
 }
 
 export function StatsPage() {
+  const [view, setView] = useState<View>('period');
+  return (
+    <>
+      <PageHeader title={text.title} action={<Segmented label={text.view} value={view} options={VIEWS} onChange={setView} />} />
+      {view === 'period' ? <PeriodView /> : <HabitsView />}
+    </>
+  );
+}
+
+function PeriodView() {
   const snapshot = useTasbeehStore((s) => s.snapshot);
   const [period, setPeriod] = useState<StatsPeriod>('week');
   const [shape, setShape] = useState<Shape>('bars');
@@ -89,7 +106,6 @@ export function StatsPage() {
 
   return (
     <>
-      <PageHeader title={text.title} />
       <div className="flex flex-wrap items-end gap-4">
         <Segmented label={text.period} value={period} options={PERIODS} onChange={setPeriod} />
         {custom && (

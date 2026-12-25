@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FileDown, Keyboard, Mic, RotateCcw } from 'lucide-react';
+import { Keyboard, Mic, RotateCcw } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { MicTest } from '../components/MicTest';
 import {
@@ -71,8 +71,11 @@ function HourSelect({ label, value, onChange }: { label: string; value: number; 
   );
 }
 
-function ShortcutRow({ hud, patch }: { hud: HudSettings; patch: (next: Partial<HudSettings>) => void }) {
+type ShortcutKey = 'toggleShortcut' | 'lockShortcut';
+
+function ShortcutRow({ name, hud, patch }: { name: ShortcutKey; hud: HudSettings; patch: (next: Partial<HudSettings>) => void }) {
   const [recording, setRecording] = useState(false);
+  const { title, hint } = text.shortcuts[name];
   useEffect(() => {
     if (!recording) return;
     const onKey = (e: KeyboardEvent) => {
@@ -81,17 +84,17 @@ function ShortcutRow({ hud, patch }: { hud: HudSettings; patch: (next: Partial<H
       const next = shortcutFromEvent(e);
       if (e.key !== 'Escape' && !next) return;
       setRecording(false);
-      if (e.key !== 'Escape' && next) patch({ toggleShortcut: next });
+      if (e.key !== 'Escape' && next) patch({ [name]: next });
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [recording, patch]);
+  }, [recording, patch, name]);
   return (
-    <SettingRow title={text.shortcut} hint={recording ? text.shortcutRecord : undefined}>
+    <SettingRow title={title} hint={recording ? text.shortcutRecord : hint}>
       <span dir="ltr">
-        <Badge icon={Keyboard}>{hud.toggleShortcut}</Badge>
+        <Badge icon={Keyboard}>{hud[name]}</Badge>
       </span>
-      <Button size="sm" aria-pressed={recording} onClick={() => setRecording(!recording)}>
+      <Button size="sm" aria-pressed={recording} aria-label={`${text.shortcutChange}: ${title}`} onClick={() => setRecording(!recording)}>
         {recording ? APP_STRINGS.actions.close : text.shortcutChange}
       </Button>
     </SettingRow>
@@ -159,7 +162,6 @@ function CounterCard({ hud, patch }: { hud: HudSettings; patch: (next: Partial<H
           </SettingRow>
         </>
       )}
-      <ShortcutRow hud={hud} patch={patch} />
     </Card>
   );
 }
@@ -226,7 +228,7 @@ function AdvancedCard({ settings, patch }: { settings: AppSettings; patch: (next
           icon={RotateCcw}
           onClick={() => {
             const { microphoneDeviceIndex, hud } = settings;
-            patch({ ...DEFAULT_APP_SETTINGS, microphoneDeviceIndex, hud: { ...DEFAULT_HUD_SETTINGS, toggleShortcut: hud.toggleShortcut } });
+            patch({ ...DEFAULT_APP_SETTINGS, microphoneDeviceIndex, hud: { ...DEFAULT_HUD_SETTINGS, toggleShortcut: hud.toggleShortcut, lockShortcut: hud.lockShortcut } });
             showNotice(text.resetDone);
           }}
         >
@@ -243,7 +245,8 @@ export function SettingsPage() {
   const settings = useTasbeehStore((s) => s.settings);
   const microphones = useTasbeehStore((s) => s.microphones);
   const hasVoice = useTasbeehStore((s) => s.status.hasVoiceProfile);
-  const { saveSettings, updateHudSettings, refreshMicrophones, showNotice } = useTasbeehStore.getState();
+  const accurateAvailable = useTasbeehStore((s) => s.status.accurateAvailable);
+  const { saveSettings, updateHudSettings, refreshMicrophones } = useTasbeehStore.getState();
   const [testing, setTesting] = useState(false);
 
   useEffect(() => {
@@ -277,9 +280,11 @@ export function SettingsPage() {
             {text.test}
           </Button>
         </SettingRow>
-        <SettingRow title={text.mode} hint={text.modeHint}>
-          <Segmented label={text.mode} value={settings.engineMode} options={MODES} onChange={(engineMode) => patch({ engineMode })} />
-        </SettingRow>
+        {accurateAvailable && (
+          <SettingRow title={text.mode} hint={text.modeHint}>
+            <Segmented label={text.mode} value={settings.engineMode} options={MODES} onChange={(engineMode) => patch({ engineMode })} />
+          </SettingRow>
+        )}
         <SettingRow title={text.ownVoice} hint={hasVoice ? undefined : text.ownVoiceHint}>
           {!hasVoice && (
             <Button size="sm" onClick={() => navigate(APP_ROUTES.VOICE)}>
@@ -326,6 +331,11 @@ export function SettingsPage() {
 
       <CounterCard hud={settings.hud} patch={patchHud} />
 
+      <Card title={text.shortcutsTitle} hint={text.shortcutsHint}>
+        <ShortcutRow name="toggleShortcut" hud={settings.hud} patch={patchHud} />
+        <ShortcutRow name="lockShortcut" hud={settings.hud} patch={patchHud} />
+      </Card>
+
       <Card title={text.appTitle}>
         <SettingRow title={text.theme}>
           <Segmented label={text.theme} value={theme} options={THEMES} onChange={setTheme} />
@@ -333,12 +343,9 @@ export function SettingsPage() {
         <SettingRow title={text.tray} hint={text.trayHint}>
           <Switch label={text.tray} checked={settings.minimizeToTray} onChange={(minimizeToTray) => patch({ minimizeToTray })} />
         </SettingRow>
-        <SettingRow title={text.backup} hint={text.backupHint}>
-          <Button
-            icon={FileDown}
-            onClick={() => void tauriBridge.exportCounts().then((path) => showNotice(text.backupDone(path))).catch(fail)}
-          >
-            {text.backupAction}
+        <SettingRow title={text.welcome}>
+          <Button size="sm" onClick={() => patch({ onboarded: false })}>
+            {text.welcomeShow}
           </Button>
         </SettingRow>
       </Card>

@@ -11,10 +11,12 @@ import {
   Disclosure,
   EmptyState,
   ProgressBar,
+  ReorderList,
   SelectRow,
 } from '../components/ui';
 import { APP_ROUTES, UI_LIMITS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
+import { byCloseness } from '../services/wirds';
 import { useTasbeehStore } from '../store/useTasbeehStore';
 import type { RecognitionEvent, WirdProgress } from '../types/models';
 
@@ -65,13 +67,15 @@ function WirdList({ wirds, focusId }: { wirds: WirdProgress[]; focusId: number }
       title={text.listTitle}
       action={<Badge>{text.completedOf(wirds.filter((w) => w.isCompletedToday).length, wirds.length)}</Badge>}
     >
-      <ul className="-mx-3 space-y-1">
-        {wirds.map((w) => (
-          <li key={w.goalId}>
-            <SelectableWird wird={w} selected={w.dhikrId === focusId} onSelect={() => setFocus(w.dhikrId)} />
-          </li>
-        ))}
-      </ul>
+      <div className="-mx-3">
+        <ReorderList
+          visibleRows={UI_LIMITS.TODAY_VISIBLE_WIRDS}
+          rows={wirds.map((w) => ({
+            key: w.goalId,
+            content: <SelectableWird wird={w} selected={w.dhikrId === focusId} onSelect={() => setFocus(w.dhikrId)} />,
+          }))}
+        />
+      </div>
     </Card>
   );
 }
@@ -168,13 +172,13 @@ function HistoryRow({ event, wirds }: { event: RecognitionEvent; wirds: WirdProg
 
 export function TodayPage() {
   const navigate = useNavigate();
-  const wirds = useTasbeehStore((s) => s.snapshot?.wirds);
+  const snapshot = useTasbeehStore((s) => s.snapshot);
   const focusDhikrId = useTasbeehStore((s) => s.focusDhikrId);
   const feed = useTasbeehStore((s) => s.liveFeed);
-  if (!wirds) return null;
+  if (!snapshot) return null;
 
-  const focus =
-    wirds.find((w) => w.dhikrId === focusDhikrId) ?? wirds.find((w) => !w.isCompletedToday) ?? wirds[0];
+  const wirds = [...snapshot.wirds].sort(byCloseness);
+  const focus = wirds.find((w) => w.dhikrId === focusDhikrId) ?? wirds[0];
   if (!focus) {
     return (
       <Card className="my-auto">

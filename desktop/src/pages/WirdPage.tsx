@@ -15,6 +15,7 @@ import {
 } from '../components/ui';
 import { UI_LIMITS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
+import { isArabicPhrase } from '../services/wirds';
 import { useTasbeehStore } from '../store/useTasbeehStore';
 import type { WirdProgress } from '../types/models';
 
@@ -55,6 +56,11 @@ function TargetFields({ target, days, error, onTarget, onDays }: {
   );
 }
 
+function phraseProblem(phrase: string): string | null {
+  if (!phrase.trim()) return text.phraseMissing;
+  return isArabicPhrase(phrase) ? null : text.phraseNotArabic;
+}
+
 const targetError = (target: string) => (Number.parseInt(target, 10) > 0 ? null : text.targetInvalid);
 
 function AddCard({ wirds }: { wirds: WirdProgress[] }) {
@@ -69,8 +75,9 @@ function AddCard({ wirds }: { wirds: WirdProgress[] }) {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    setPhraseError(phrase.trim() ? null : text.phraseMissing);
-    if (!phrase.trim() || targetError(target)) return;
+    const problem = phraseProblem(phrase);
+    setPhraseError(problem);
+    if (problem || targetError(target)) return;
     await createWird(phrase.trim(), Number.parseInt(target, 10), days, true);
     setPhrase('');
   };
@@ -84,7 +91,11 @@ function AddCard({ wirds }: { wirds: WirdProgress[] }) {
           placeholder={text.phrasePlaceholder}
           value={phrase}
           error={phraseError}
-          onChange={(e) => setPhrase(e.target.value)}
+          onChange={(e) => {
+            const next = e.target.value;
+            setPhrase(next);
+            setPhraseError(next.trim() ? phraseProblem(next) : null);
+          }}
         />
         <div className="flex flex-wrap items-end justify-between gap-4">
           <TargetFields target={target} days={days} error={targetError(target)} onTarget={setTarget} onDays={setDays} />

@@ -74,6 +74,7 @@ const DEFAULT_STATUS: PipelineStatus = {
   isPaused: false,
   modelsReady: false,
   hasVoiceProfile: false,
+  accurateAvailable: false,
   activeEngine: 'fastconformer',
   executionProvider: 'cpu',
   lastLatencyMs: 0,

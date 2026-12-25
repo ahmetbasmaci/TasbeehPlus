@@ -36,7 +36,9 @@ export const UI_LIMITS = {
   REMINDER_AUTO_DISMISS_MS: 10000,
   HUD_HIT_FLASH_MS: 3600,
   HUD_IGNORE_FLASH_MS: 2200,
-  HUD_MAX_WIRDS: 5,
+  TODAY_VISIBLE_WIRDS: 4,
+  /** Matches HUD_VISIBLE_WIRDS in lib.rs, which sizes the window. */
+  HUD_VISIBLE_WIRDS: 3,
 } as const;
 
 export const DEFAULT_HUD_SETTINGS = {
@@ -44,13 +46,14 @@ export const DEFAULT_HUD_SETTINGS = {
   layout: 'detailed' as const,
   position: 'top-left' as const,
   opacity: 0.84,
-  scale: 'md' as const,
+  scale: 'sm' as const,
   accent: 'emerald' as const,
   clickThrough: false,
   collapsed: false,
   showTranscript: true,
   showWirds: true,
-  toggleShortcut: 'Ctrl+Shift+0',
+  toggleShortcut: 'Ctrl+Alt+0',
+  lockShortcut: 'Ctrl+Alt+1',
   customX: null,
   customY: null,
 };
@@ -70,5 +73,6 @@ export const DEFAULT_APP_SETTINGS = {
   celebrationsEnabled: true,
   denoiserEnabled: true,
   minimizeToTray: true,
+  onboarded: true,
   hud: DEFAULT_HUD_SETTINGS,
 };

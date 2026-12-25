@@ -113,6 +113,57 @@ pub struct StatsReport {
     pub by_hour: Vec<i64>,
 }
 
+/// The most repeated dhikr of one period.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodLeader {
+    /// "today" | "week" | "month" | "year" | "all", over the same days as [`StatsReport`].
+    pub period: String,
+    /// `None` when nothing was counted.
+    pub display_name: Option<String>,
+    pub count: i64,
+    pub share_percent: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DhikrHabit {
+    pub dhikr_id: i64,
+    pub display_name: String,
+    /// All counts ever, per local hour of the day, 0 to 23.
+    pub by_hour: Vec<i64>,
+    /// Days the daily goal was reached, out of the days it was active. Zero when it is not in the wird.
+    pub completed_days: i64,
+    pub goal_days: i64,
+}
+
+/// How often an hour of the day had any dhikr.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HourHabit {
+    pub active_days: i64,
+    /// Days on which this hour passed since counting began, within the last 30 days.
+    pub days: i64,
+}
+
+/// What the whole history says, whatever period is on screen.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HabitsReport {
+    pub leaders: Vec<PeriodLeader>,
+    pub dhikrs: Vec<DhikrHabit>,
+    pub hours: Vec<HourHabit>,
+}
+
+impl HabitsReport {
+    pub const MIN_DAYS: i64 = 3;
+
+    /// An hour that usually passes without dhikr.
+    pub fn is_empty_hour(&self, hour: usize) -> bool {
+        self.hours.get(hour).is_some_and(|h| h.days >= Self::MIN_DAYS && h.active_days == 0)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSnapshot {
@@ -141,6 +192,8 @@ pub struct PipelineStatus {
     pub execution_provider: String,
     pub last_latency_ms: u64,
     pub status_message: String,
+    /// The second, heavier model is on this computer, so the "more accurate" mode exists.
+    pub accurate_available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,6 +264,8 @@ pub struct HudSettings {
     pub show_wirds: bool,
     #[serde(default = "default_hud_shortcut")]
     pub toggle_shortcut: String,
+    #[serde(default = "default_hud_lock_shortcut")]
+    pub lock_shortcut: String,
     #[serde(default)]
     pub custom_x: Option<f64>,
     #[serde(default)]
@@ -227,13 +282,16 @@ fn default_hud_opacity() -> f32 {
     0.84
 }
 fn default_hud_scale() -> String {
-    "md".to_string()
+    "sm".to_string()
 }
 fn default_hud_accent() -> String {
     "emerald".to_string()
 }
 fn default_hud_shortcut() -> String {
-    "Ctrl+Shift+0".to_string()
+    "Ctrl+Alt+0".to_string()
+}
+fn default_hud_lock_shortcut() -> String {
+    "Ctrl+Alt+1".to_string()
 }
 
 impl Default for HudSettings {
@@ -250,6 +308,7 @@ impl Default for HudSettings {
             show_transcript: true,
             show_wirds: true,
             toggle_shortcut: default_hud_shortcut(),
+            lock_shortcut: default_hud_lock_shortcut(),
             custom_x: None,
             custom_y: None,
         }
@@ -290,6 +349,9 @@ pub struct AppSettings {
     pub denoiser_enabled: bool,
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
+    /// The welcome screen was finished or skipped.
+    #[serde(default)]
+    pub onboarded: bool,
     #[serde(default)]
     pub hud: HudSettings,
 }
@@ -358,6 +420,7 @@ impl Default for AppSettings {
             celebrations_enabled: true,
             denoiser_enabled: true,
             minimize_to_tray: true,
+            onboarded: false,
             hud: HudSettings::default(),
         }
     }

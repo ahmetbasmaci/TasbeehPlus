@@ -5,6 +5,7 @@ import { cx, HudFrame, IconButton, LevelMeter, ProgressBar, ReorderList } from '
 import { DEFAULT_HUD_SETTINGS, TAURI_EVENTS, UI_LIMITS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
 import { tauriBridge } from '../services/tauriBridge';
+import { byCloseness } from '../services/wirds';
 import { useTransparentWindow } from '../services/useTransparentWindow';
 import type { DashboardSnapshot, HudSettings, PipelineStatus, RecognitionEvent, WirdProgress } from '../types/models';
 
@@ -90,13 +91,6 @@ function useHudData() {
   return { hud, snapshot, status, level, flash, lastName };
 }
 
-/** Closest to its goal first; a finished wird goes under everything still open. */
-function byCloseness(a: WirdProgress, b: WirdProgress): number {
-  return (
-    Number(a.isCompletedToday) - Number(b.isCompletedToday) || b.todayCount / b.dailyTarget - a.todayCount / a.dailyTarget
-  );
-}
-
 function WirdLine({ wird, justCounted }: { wird: WirdProgress; justCounted: boolean }) {
   return (
     <div className="space-y-1">
@@ -119,7 +113,7 @@ export function HudPage() {
   useTransparentWindow();
   const { hud, snapshot, status, level, flash, lastName } = useHudData();
   const live = status !== null && isLive(status);
-  const wirds = [...(snapshot?.wirds ?? [])].sort(byCloseness).slice(0, UI_LIMITS.HUD_MAX_WIRDS);
+  const wirds = [...(snapshot?.wirds ?? [])].sort(byCloseness);
   const hit = flash !== null && flash.count > 0;
   const notice = flash && (hit || hud.showTranscript) ? flash : null;
   const focus =
@@ -184,6 +178,8 @@ export function HudPage() {
         <div className="pb-1">
           {wirds.length === 0 && <p className="text-caption text-ink-2">{text.noWirds}</p>}
           <ReorderList
+            visibleRows={UI_LIMITS.HUD_VISIBLE_WIRDS}
+            returnsToTop
             rows={wirds.map((w) => ({
               key: w.goalId,
               content: <WirdLine wird={w} justCounted={hit && w.dhikrId === flash.dhikrId} />,

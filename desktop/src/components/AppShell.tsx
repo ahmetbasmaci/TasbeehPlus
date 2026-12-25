@@ -5,6 +5,7 @@ import { APP_STRINGS } from '../constants/strings';
 import { useTasbeehStore } from '../store/useTasbeehStore';
 import { ListenControl } from './ListenControl';
 import { Alert, Button, cx, Toast } from './ui';
+import { Welcome } from './Welcome';
 import { CelebrationCard, ReminderCard } from './WirdCards';
 
 const NAV_ITEMS = [
@@ -76,6 +77,7 @@ export function AppShell() {
         </div>
       </main>
 
+      <Welcome />
       {celebration && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-6">
           <CelebrationCard payload={celebration} onClose={dismissCelebration} />

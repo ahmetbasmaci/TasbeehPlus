@@ -53,15 +53,16 @@
 | `Button` | `Button` (primary واحد في كل شاشة، secondary، quiet، danger)، `IconButton` (الاسم إلزامي) |
 | `Surface` | `Card` `PageHeader` `Disclosure` `EmptyState` `Badge` `Alert` |
 | `Fields` | `TextField` `SelectField` `Switch` `Segmented` `Slider` `SettingRow` `SelectRow` |
-| `Progress` | `BeadRing` `ProgressBar` `LevelMeter` |
+| `Progress` | `BeadRing` `ProgressBar` `LevelMeter` `StepDots` (موقعك بين شاشات قليلة) |
 | `Feedback` | `Toast` `Dialog` `CountdownLine` `BeadBurst` |
-| `Data` | `StatTile` `BarChart` `GrowthChart` (مجموع متراكم) `DayCalendar` (مربع لكل يوم) `TrendBars` (داخل جدول) `ReorderList` (سطور تنزلق لمكانها الجديد) `DataTable` |
+| `Data` | `StatTile` `BarChart` `GrowthChart` (مجموع متراكم) `DayCalendar` (مربع لكل يوم) `TrendBars` (داخل جدول) `ReorderList` (سطور تنزلق لمكانها الجديد، ومع `visibleRows` يظهر عدد محدد والباقي بالتمرير) `DataTable` |
 | `Hud` | `HudFrame` |
 
 ## قواعد السلوك
 
 - ما يمكن التراجع عنه يُنفَّذ فوراً مع زر «تراجع» (حذف ورد، آخر عدّ). ما لا يمكن التراجع عنه يسأل أولاً (حذف بصمة الصوت).
-- العدّاد العائم يرتّب الأوراد: الأقرب إلى هدفه أولاً، والمكتمل ينزل إلى الآخر.
+- الأوراد مرتّبة في الصفحة الرئيسية والعدّاد العائم: الأقرب إلى هدفه أولاً، والمكتمل ينزل إلى الآخر. يظهر أربعة في الرئيسية وثلاثة في العدّاد، والباقي بالتمرير.
+- شاشة الترحيب (`Welcome`) تظهر أول مرة فقط: أربع خطوات، صورة وعنوان وجملة واحدة لكل خطوة.
 - الإعدادات تُحفظ فوراً، بلا زر حفظ.
 - الخطأ يبقى ظاهراً حتى يُغلق (`Alert`)، والتأكيد العادي يختفي وحده (`Toast`).
 - المخطط سلسلة واحدة بلون واحد؛ الرقم مكتوب فوق الأعلى فقط، والبقية عند المرور بالفأرة، والجدول تحته.

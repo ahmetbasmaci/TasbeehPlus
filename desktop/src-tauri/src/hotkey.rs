@@ -5,27 +5,39 @@ use crossbeam_channel::{bounded, Sender};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::AppState;
+use crate::domain::HudSettings;
+
+/// What a global shortcut does to the floating counter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotkeyAction {
+    ToggleVisible,
+    ToggleLock,
+}
+
+#[cfg(target_os = "windows")]
+type Rebind = (HotkeyAction, String, Sender<Result<(), String>>);
 
 /// Zero-dependency native Windows global hotkey manager using Win32 `RegisterHotKey`.
 /// Works even when the main window is closed / minimized to System Tray or inside other apps/games.
 pub struct HotkeyManager {
     #[cfg(target_os = "windows")]
-    rebind_tx: Sender<(String, Sender<Result<(), String>>)>,
+    rebind_tx: Sender<Rebind>,
     #[cfg(target_os = "windows")]
     thread_id: u32,
 }
 
 impl HotkeyManager {
-    pub fn start(app: AppHandle, initial_shortcut: String) -> Arc<Self> {
+    pub fn start(app: AppHandle, hud: &HudSettings) -> Arc<Self> {
         #[cfg(target_os = "windows")]
         {
-            let (rebind_tx, rebind_rx) = bounded::<(String, Sender<Result<(), String>>)>(8);
+            let shortcuts = [hud.toggle_shortcut.clone(), hud.lock_shortcut.clone()];
+            let (rebind_tx, rebind_rx) = bounded::<Rebind>(8);
             let (tid_tx, tid_rx) = bounded::<u32>(1);
 
             thread::Builder::new()
                 .name("tasbeeh-global-hotkey".into())
                 .spawn(move || {
-                    win_impl::run_hotkey_loop(app, initial_shortcut, rebind_rx, tid_tx);
+                    win_impl::run_hotkey_loop(app, shortcuts, rebind_rx, tid_tx);
                 })
                 .expect("Failed to spawn global hotkey thread");
 
@@ -38,18 +50,31 @@ impl HotkeyManager {
 
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = (app, initial_shortcut);
+            let _ = (app, hud);
             Arc::new(Self {})
         }
     }
 
-    /// Dynamically updates the global Show/Hide HUD shortcut.
-    /// Empty string disables the global shortcut cleanly.
-    pub fn update_shortcut(&self, shortcut: &str) -> Result<(), String> {
+    /// Registers the shortcuts that differ. On an error the earlier shortcut keeps working.
+    pub fn apply(&self, prev: &HudSettings, next: &HudSettings) -> Result<(), String> {
+        if !next.toggle_shortcut.is_empty() && next.toggle_shortcut == next.lock_shortcut {
+            return Err("هذا الاختصار مستخدم للأمر الآخر. اختر اختصاراً مختلفاً.".to_string());
+        }
+        if prev.toggle_shortcut != next.toggle_shortcut {
+            self.update_shortcut(HotkeyAction::ToggleVisible, &next.toggle_shortcut)?;
+        }
+        if prev.lock_shortcut != next.lock_shortcut {
+            self.update_shortcut(HotkeyAction::ToggleLock, &next.lock_shortcut)?;
+        }
+        Ok(())
+    }
+
+    /// Empty string disables the shortcut.
+    fn update_shortcut(&self, action: HotkeyAction, shortcut: &str) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         {
             let (reply_tx, reply_rx) = bounded(1);
-            let _ = self.rebind_tx.send((shortcut.trim().to_string(), reply_tx));
+            let _ = self.rebind_tx.send((action, shortcut.trim().to_string(), reply_tx));
             win_impl::wake_thread(self.thread_id);
             reply_rx
                 .recv_timeout(std::time::Duration::from_secs(2))
@@ -57,33 +82,58 @@ impl HotkeyManager {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = shortcut;
+            let _ = (action, shortcut);
             Ok(())
         }
     }
 }
 
-fn toggle_hud_from_hotkey(app: &AppHandle) {
+fn change_hud(app: &AppHandle, change: impl FnOnce(&mut HudSettings)) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    if let Ok(mut settings) = state.db.get_settings() {
-        settings.hud.enabled = !settings.hud.enabled;
-        let _ = state.db.save_settings(&settings);
-        state.pipeline.set_hud_settings(settings.hud.clone());
-        let wird_count = state
-            .db
-            .get_active_wird_dhikrs()
-            .map(|w| w.len())
-            .unwrap_or(0);
-        crate::sync_hud_window(app, &settings.hud, wird_count);
-        let _ = app.emit("tasbeeh://settings-updated", &settings);
+    let Ok(mut settings) = state.db.get_settings() else {
+        return;
+    };
+    change(&mut settings.hud);
+    let _ = state.db.save_settings(&settings);
+    state.pipeline.set_hud_settings(settings.hud.clone());
+    let wird_count = state.db.get_active_wird_dhikrs().map(|w| w.len()).unwrap_or(0);
+    crate::sync_hud_window(app, &settings.hud, wird_count);
+    let _ = app.emit("tasbeeh://settings-updated", &settings);
+}
+
+pub fn toggle_hud(app: &AppHandle) {
+    change_hud(app, |hud| hud.enabled = !hud.enabled);
+}
+
+/// Locked, the counter stays where it is and lets the mouse through. A hidden counter is shown, so the
+/// effect is always visible.
+pub fn toggle_hud_lock(app: &AppHandle) {
+    change_hud(app, |hud| {
+        if !hud.click_through && hud.enabled {
+            keep_current_position(app, hud);
+        }
+        hud.click_through = !hud.click_through;
+        hud.enabled = true;
+    });
+}
+
+pub fn keep_current_position(app: &AppHandle, hud: &mut HudSettings) {
+    let Some(win) = app.get_webview_window("hud") else {
+        return;
+    };
+    if let (Ok(pos), Ok(Some(mon))) = (win.outer_position(), win.primary_monitor()) {
+        let scale = mon.scale_factor();
+        hud.position = "custom".to_string();
+        hud.custom_x = Some(pos.x as f64 / scale);
+        hud.custom_y = Some(pos.y as f64 / scale);
     }
 }
 
 #[cfg(target_os = "windows")]
 mod win_impl {
-    use super::toggle_hud_from_hotkey;
+    use super::{toggle_hud, toggle_hud_lock, HotkeyAction, Rebind};
     use crossbeam_channel::{Receiver, Sender};
     use std::ffi::c_void;
     use tauri::AppHandle;
@@ -97,8 +147,13 @@ mod win_impl {
     const MOD_WIN: u32 = 0x0008;
     const MOD_NOREPEAT: u32 = 0x4000;
 
-    const HOTKEY_ID_PRIMARY: i32 = 1001;
-    const HOTKEY_ID_NUMPAD_ALIAS: i32 = 1002;
+    /// Ids of the shortcut itself and of its numpad twin.
+    const fn hotkey_ids(action: HotkeyAction) -> (i32, i32) {
+        match action {
+            HotkeyAction::ToggleVisible => (1001, 1002),
+            HotkeyAction::ToggleLock => (1003, 1004),
+        }
+    }
 
     #[repr(C)]
     #[derive(Default)]
@@ -219,43 +274,35 @@ mod win_impl {
         Ok((mods, vk, numpad_alias))
     }
 
-    fn apply_registration(spec: &str, active_ids: &mut Vec<i32>) -> Result<(), String> {
-        // Clear previous registrations first
-        for id in active_ids.drain(..) {
+    fn register(action: HotkeyAction, spec: &str) -> Result<(), String> {
+        let (id, numpad_id) = hotkey_ids(action);
+        for old in [id, numpad_id] {
             unsafe {
-                UnregisterHotKey(std::ptr::null_mut(), id);
+                UnregisterHotKey(std::ptr::null_mut(), old);
             }
         }
-
         if spec.trim().is_empty() {
             return Ok(());
         }
-
         let (mods, vk, numpad_alias) = parse_shortcut(spec)?;
-        let ok = unsafe { RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID_PRIMARY, mods, vk) };
-        if ok == 0 {
+        if unsafe { RegisterHotKey(std::ptr::null_mut(), id, mods, vk) } == 0 {
             return Err(format!(
                 "تعذر حجز الاختصار «{spec}» لأنه مستخدم من برنامج آخر — جرّب اختصاراً مختلفاً."
             ));
         }
-        active_ids.push(HOTKEY_ID_PRIMARY);
-
-        // Best-effort Numpad alias when binding digit keys (e.g. Ctrl+Shift+0 works on both top-row & numpad 0)
-        if let Some(np_vk) = numpad_alias {
-            let np_ok =
-                unsafe { RegisterHotKey(std::ptr::null_mut(), HOTKEY_ID_NUMPAD_ALIAS, mods, np_vk) };
-            if np_ok != 0 {
-                active_ids.push(HOTKEY_ID_NUMPAD_ALIAS);
+        // Digits also work from the numpad when nothing else holds that key.
+        if let Some(numpad_vk) = numpad_alias {
+            unsafe {
+                RegisterHotKey(std::ptr::null_mut(), numpad_id, mods, numpad_vk);
             }
         }
-
         Ok(())
     }
 
     pub fn run_hotkey_loop(
         app: AppHandle,
-        initial_shortcut: String,
-        rebind_rx: Receiver<(String, Sender<Result<(), String>>)>,
+        [mut visible, mut lock]: [String; 2],
+        rebind_rx: Receiver<Rebind>,
         tid_tx: Sender<u32>,
     ) {
         // Force creation of this thread's Windows message queue before publishing thread_id
@@ -266,8 +313,11 @@ mod win_impl {
         let tid = unsafe { GetCurrentThreadId() };
         let _ = tid_tx.send(tid);
 
-        let mut active_ids: Vec<i32> = Vec::new();
-        let _ = apply_registration(&initial_shortcut, &mut active_ids);
+        for (action, spec) in [(HotkeyAction::ToggleVisible, &visible), (HotkeyAction::ToggleLock, &lock)] {
+            if let Err(err) = register(action, spec) {
+                eprintln!("[HOTKEY] {err}");
+            }
+        }
 
         loop {
             let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
@@ -275,16 +325,29 @@ mod win_impl {
                 break;
             }
             if msg.message == WM_HOTKEY {
-                toggle_hud_from_hotkey(&app);
+                if [1003, 1004].contains(&(msg.w_param as i32)) {
+                    toggle_hud_lock(&app);
+                } else {
+                    toggle_hud(&app);
+                }
             } else if msg.message == WM_APP_REBIND {
-                while let Ok((new_spec, reply)) = rebind_rx.try_recv() {
-                    let res = apply_registration(&new_spec, &mut active_ids);
+                while let Ok((action, spec, reply)) = rebind_rx.try_recv() {
+                    let current = match action {
+                        HotkeyAction::ToggleVisible => &mut visible,
+                        HotkeyAction::ToggleLock => &mut lock,
+                    };
+                    let res = register(action, &spec);
+                    if res.is_ok() {
+                        *current = spec;
+                    } else {
+                        let _ = register(action, current);
+                    }
                     let _ = reply.send(res);
                 }
             }
         }
 
-        for id in active_ids {
+        for id in 1001..=1004 {
             unsafe {
                 UnregisterHotKey(std::ptr::null_mut(), id);
             }

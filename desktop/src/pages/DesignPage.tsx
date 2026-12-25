@@ -25,6 +25,7 @@ import {
   SettingRow,
   Slider,
   StatTile,
+  StepDots,
   Switch,
   TextField,
   Toast,
@@ -91,6 +92,7 @@ export function DesignPage() {
             <ProgressBar key={value} value={value} target={100} label={`${value}%`} />
           ))}
           <ProgressBar plain value={40} target={100} label="قياس عادي" />
+          <StepDots label="خطوات" step={1} total={4} />
           <Button size="sm" onClick={() => setToast(Date.now())}>أظهر الإشعار</Button>
           <Button size="sm" onClick={() => setDialog(true)}>افتح النافذة</Button>
         </div>
@@ -135,7 +137,7 @@ export function DesignPage() {
       </Card>
       <Card title="القوائم">
         <Button size="sm" onClick={() => setFlipped(!flipped)}>بدّل الترتيب</Button>
-        <ReorderList rows={(flipped ? [2, 1] : [1, 2]).map((key) => ({ key, content: `سطر ${key}` }))} />
+        <ReorderList visibleRows={3} rows={(flipped ? [4, 3, 2, 1] : [1, 2, 3, 4]).map((key) => ({ key, content: `سطر ${key}` }))} />
         <SelectRow selected onSelect={() => {}}>سطر مختار</SelectRow>
         <SelectRow selected={false} onSelect={() => {}}>سطر</SelectRow>
         <EmptyState icon={BookOpenCheck} text="حالة فارغة" />

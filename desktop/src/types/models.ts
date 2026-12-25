@@ -71,6 +71,32 @@ export interface StatsReport {
   byHour: number[];
 }
 
+export interface PeriodLeader {
+  period: 'today' | 'week' | 'month' | 'year' | 'all';
+  displayName: string | null;
+  count: number;
+  sharePercent: number;
+}
+
+export interface DhikrHabit {
+  dhikrId: number;
+  displayName: string;
+  byHour: number[];
+  completedDays: number;
+  goalDays: number;
+}
+
+export interface HourHabit {
+  activeDays: number;
+  days: number;
+}
+
+export interface HabitsReport {
+  leaders: PeriodLeader[];
+  dhikrs: DhikrHabit[];
+  hours: HourHabit[];
+}
+
 export interface DashboardSnapshot {
   todayTotal: number;
   weekTotal: number;
@@ -93,6 +119,8 @@ export interface PipelineStatus {
   executionProvider: string;
   lastLatencyMs: number;
   statusMessage: string;
+  /** The heavier second model is on this computer. */
+  accurateAvailable: boolean;
 }
 
 export interface DhikrHit {
@@ -147,6 +175,7 @@ export interface HudSettings {
   showTranscript: boolean;
   showWirds: boolean;
   toggleShortcut: string;
+  lockShortcut: string;
   customX: number | null;
   customY: number | null;
 }
@@ -167,6 +196,7 @@ export interface AppSettings {
   celebrationsEnabled: boolean;
   denoiserEnabled: boolean;
   minimizeToTray: boolean;
+  onboarded: boolean;
   hud: HudSettings;
 }
 

@@ -9,9 +9,8 @@ use crate::domain::catalog::{DAILY_DHIKRS, DEFAULT_DAILY_TARGET, OTHER_DHIKRS};
 use crate::domain::matcher::normalize_arabic;
 use crate::domain::{
     AppSettings, CelebrationPayload, ChartBucket, DailyPoint, DashboardSnapshot, DhikrItem,
-    DhikrPeriodStat, DhikrPrototype, DhikrSummary, ReminderPayload, StatsReport, UndoResult,
-    UserVoiceProfile,
-    WirdProgress,
+    DhikrHabit, DhikrPeriodStat, DhikrPrototype, DhikrSummary, HabitsReport, HourHabit, PeriodLeader,
+    ReminderPayload, StatsReport, UndoResult, UserVoiceProfile, WirdProgress,
 };
 
 #[derive(Clone)]
@@ -45,6 +44,15 @@ impl Database {
                 [f64::from((AppSettings::default().vad_threshold * 100.0).round()) / 100.0],
             )?;
             conn.pragma_update(None, "user_version", 1)?;
+        }
+        if version < 2 {
+            // Whoever has already counted knows the app: no welcome screen after an update.
+            conn.execute(
+                "UPDATE app_settings SET settings_json = json_set(settings_json, '$.onboarded', json('true'))
+                 WHERE EXISTS (SELECT 1 FROM tasbeeh_logs);",
+                [],
+            )?;
+            conn.pragma_update(None, "user_version", 2)?;
         }
         Ok(())
     }
@@ -478,28 +486,6 @@ impl Database {
             std::fs::remove_file(old)?;
         }
         Ok(())
-    }
-
-    /// Writes `exports/tasbeehplus-<date>.csv` next to the database: one line per day and dhikr.
-    pub fn export_counts(&self) -> Result<PathBuf> {
-        let conn = self.connect()?;
-        let mut stmt = conn.prepare(
-            "SELECT date(l.created_at_utc, 'localtime') AS day, d.display_name, SUM(l.count)
-             FROM tasbeeh_logs l JOIN dhikrs d ON d.id = l.dhikr_id
-             GROUP BY day, d.id ORDER BY day, d.id;",
-        )?;
-        // The mark at the start makes Excel read Arabic correctly.
-        let mut csv = String::from("\u{feff}التاريخ,الذكر,العدد\r\n");
-        let mut rows = stmt.query([])?;
-        while let Some(r) = rows.next()? {
-            let (day, name, count): (String, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
-            csv += &format!("{day},\"{}\",{count}\r\n", name.replace('"', "\"\""));
-        }
-        let dir = self.path.with_file_name("exports");
-        std::fs::create_dir_all(&dir)?;
-        let file = dir.join(format!("tasbeehplus-{}.csv", Local::now().format("%Y-%m-%d")));
-        std::fs::write(&file, csv)?;
-        Ok(file)
     }
 
     fn streak_days(conn: &Connection) -> Result<i64> {
@@ -1133,6 +1119,122 @@ impl Database {
     }
 }
 
+impl Database {
+    /// Habits over the whole history, in local time: leaders, busy and empty hours, finished goals.
+    pub fn get_habits_report(&self) -> Result<HabitsReport> {
+        let conn = self.connect()?;
+        let now = Local::now();
+        let today = now.date_naive();
+        let mut stmt = conn.prepare("SELECT dhikr_id, count, created_at_utc FROM tasbeeh_logs;")?;
+        let logs: Vec<(i64, i64, chrono::DateTime<Local>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?
+            .filter_map(Result::ok)
+            .filter_map(|(id, count, ts)| {
+                let at = chrono::DateTime::parse_from_rfc3339(&ts).ok()?;
+                Some((id, count, at.with_timezone(&Local)))
+            })
+            .collect();
+        let dhikrs = self.get_all_dhikrs()?;
+
+        let first_month = shift_months(today, -11);
+        let periods = [
+            ("today", Some(today)),
+            ("week", Some(today - Duration::days(6))),
+            ("month", Some(today - Duration::days(29))),
+            ("year", NaiveDate::from_ymd_opt(first_month.year(), first_month.month(), 1)),
+            ("all", None),
+        ];
+        let leaders = periods
+            .iter()
+            .map(|(period, since)| {
+                let mut totals: HashMap<i64, i64> = HashMap::new();
+                for (id, count, at) in &logs {
+                    let day = at.date_naive();
+                    if since.is_none_or(|s| day >= s && day <= today) {
+                        *totals.entry(*id).or_insert(0) += count;
+                    }
+                }
+                let sum: i64 = totals.values().sum();
+                let best = dhikrs
+                    .iter()
+                    .filter_map(|d| Some((d, *totals.get(&d.id)?)))
+                    .filter(|(_, count)| *count > 0)
+                    .max_by_key(|(d, count)| (*count, std::cmp::Reverse(d.id)));
+                PeriodLeader {
+                    period: period.to_string(),
+                    display_name: best.map(|(d, _)| d.display_name.clone()),
+                    count: best.map_or(0, |(_, count)| count),
+                    share_percent: best.map_or(0.0, |(_, count)| count as f64 / sum.max(1) as f64 * 100.0),
+                }
+            })
+            .collect();
+
+        let mut by_hour: HashMap<i64, Vec<i64>> = HashMap::new();
+        let mut by_day: HashMap<(i64, NaiveDate), i64> = HashMap::new();
+        let mut day_hours: HashMap<(NaiveDate, u32), i64> = HashMap::new();
+        for (id, count, at) in &logs {
+            by_hour.entry(*id).or_insert_with(|| vec![0; 24])[at.hour() as usize] += count;
+            *by_day.entry((*id, at.date_naive())).or_insert(0) += count;
+            *day_hours.entry((at.date_naive(), at.hour())).or_insert(0) += count;
+        }
+
+        // An hour is only held against the user if it really passed since counting began.
+        let first = logs.iter().map(|(_, _, at)| *at).min();
+        let hours = (0..24u32)
+            .map(|hour| {
+                let Some(first) = first else { return HourHabit { active_days: 0, days: 0 } };
+                let (mut active_days, mut days) = (0, 0);
+                let from = first.date_naive().max(today - Duration::days(29));
+                for day in from.iter_days().take_while(|day| *day <= today) {
+                    let before_first = day == first.date_naive() && hour < first.hour();
+                    let not_over_yet = day == today && hour >= now.hour();
+                    let active = day_hours.get(&(day, hour)).is_some_and(|count| *count > 0);
+                    if active || !(before_first || not_over_yet) {
+                        days += 1;
+                        active_days += i64::from(active);
+                    }
+                }
+                HourHabit { active_days, days }
+            })
+            .collect();
+
+        let mut goal_stmt =
+            conn.prepare("SELECT dhikr_id, daily_target, start_date FROM wird_goals WHERE is_active = 1;")?;
+        let goals: HashMap<i64, (i64, NaiveDate)> = goal_stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?
+            .filter_map(Result::ok)
+            .map(|(id, target, start): (i64, i64, String)| {
+                (id, (target, NaiveDate::parse_from_str(&start, "%Y-%m-%d").unwrap_or(today)))
+            })
+            .collect();
+        let dhikrs = dhikrs
+            .into_iter()
+            .filter_map(|d| {
+                let hours_of = by_hour.remove(&d.id);
+                if hours_of.is_none() && !goals.contains_key(&d.id) {
+                    return None;
+                }
+                let (completed_days, goal_days) = goals.get(&d.id).map_or((0, 0), |&(target, since)| {
+                    let done = by_day
+                        .iter()
+                        .filter(|((id, day), count)| *id == d.id && *day >= since && *day <= today && **count >= target)
+                        .count() as i64;
+                    (done, ((today - since).num_days() + 1).max(0))
+                });
+                Some(DhikrHabit {
+                    dhikr_id: d.id,
+                    display_name: d.display_name,
+                    by_hour: hours_of.unwrap_or_else(|| vec![0; 24]),
+                    completed_days,
+                    goal_days,
+                })
+            })
+            .collect();
+
+        Ok(HabitsReport { leaders, dhikrs, hours })
+    }
+}
+
 fn naive_date_start_utc(date: NaiveDate) -> String {
     let naive_dt = date.and_hms_opt(0, 0, 0).unwrap();
     let local_dt = Local
@@ -1221,8 +1323,6 @@ mod tests {
         let snapshot = db.get_dashboard_snapshot().unwrap();
         assert!(snapshot.wirds.iter().any(|w| w.goal_id == wird.goal_id && w.today_count == 3));
         assert_eq!(snapshot.streak_days, 1);
-        let csv = std::fs::read_to_string(db.export_counts().unwrap()).unwrap();
-        assert!(csv.contains(&format!("\"{}\",3", wird.dhikr_name)), "{csv}");
         assert_eq!(db.undo_last_count(None).unwrap().count, 3);
         assert_eq!(db.undo_last_count(None).unwrap().count, 0);
     }
@@ -1269,6 +1369,50 @@ mod tests {
         // Counting began 14 days ago, so the month before is unknown rather than zero.
         let month = db.get_stats_report("month", None, None).unwrap();
         assert_eq!((month.previous_total, month.days.len()), (None, 15));
+    }
+
+    #[test]
+    fn habits_find_leaders_empty_hours_and_finished_goals() {
+        let db = temp_db("habits");
+        assert!(db.get_habits_report().unwrap().leaders.iter().all(|l| l.display_name.is_none()));
+        let wirds = db.get_dashboard_snapshot().unwrap().wirds;
+        let (a, b) = (&wirds[0], &wirds[1]);
+        let conn = db.connect().unwrap();
+        let start = (Local::now().date_naive() - Duration::days(9)).format("%Y-%m-%d").to_string();
+        conn.execute("UPDATE wird_goals SET start_date = ?1;", [start]).unwrap();
+        // Everything at the first minute of the day: `b` leads this week, `a` before it.
+        for (dhikr, days_ago, count) in [(a, 40, 900), (a, 9, 100), (a, 2, 99), (b, 8, 100), (b, 1, 150), (b, 0, 30)] {
+            conn.execute(
+                "INSERT INTO tasbeeh_logs (dhikr_id, count, source, created_at_utc) VALUES (?1, ?2, 0, ?3);",
+                params![dhikr.dhikr_id, count, local_day_start_utc(days_ago)],
+            )
+            .unwrap();
+        }
+        let habits = db.get_habits_report().unwrap();
+        let leaders: Vec<_> = habits.leaders.iter().map(|l| (l.display_name.as_deref().unwrap(), l.count)).collect();
+        let (a_name, b_name) = (a.dhikr_name.as_str(), b.dhikr_name.as_str());
+        assert_eq!(leaders, [(b_name, 30), (b_name, 180), (b_name, 280), (a_name, 1099), (a_name, 1099)]);
+
+        let of = |id: i64| habits.dhikrs.iter().find(|d| d.dhikr_id == id).unwrap();
+        assert_eq!((of(a.dhikr_id).completed_days, of(a.dhikr_id).goal_days), (1, 10));
+        assert_eq!((of(b.dhikr_id).completed_days, of(b.dhikr_id).by_hour[0]), (2, 280));
+        // Days with dhikr in the last 30: today, 1, 2, 8 and 9 days ago.
+        assert_eq!(habits.hours[0], HourHabit { active_days: 5, days: 30 });
+        assert!(!habits.is_empty_hour(0) && habits.is_empty_hour(5));
+        // The current hour is not over, so today does not count against it.
+        let hour = Local::now().hour() as usize;
+        assert!(hour == 0 || habits.hours[hour].days == 29);
+    }
+
+    #[test]
+    fn welcome_screen_is_only_for_new_users() {
+        let db = temp_db("welcome");
+        assert!(!db.get_settings().unwrap().onboarded);
+        db.save_settings(&AppSettings::default()).unwrap();
+        let wird = db.get_dashboard_snapshot().unwrap().wirds.remove(0);
+        db.record_tasbeeh(wird.dhikr_id, 1, 0, "", 1.0, false).unwrap();
+        db.connect().unwrap().pragma_update(None, "user_version", 1).unwrap();
+        assert!(Database::open(&db.path).unwrap().get_settings().unwrap().onboarded);
     }
 
     #[test]

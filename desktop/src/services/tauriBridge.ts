@@ -4,6 +4,7 @@ import type {
   AppSettings,
   AudioDeviceInfo,
   DashboardSnapshot,
+  HabitsReport,
   HudSettings,
   PipelineStatus,
   UndoResult,
@@ -57,7 +58,7 @@ export const tauriBridge = {
     }),
   restoreWirdGoal: (goalId: number) => invoke<DashboardSnapshot>('restore_wird_goal', { goalId }),
   undoLastCount: (dhikrId: number | null = null) => invoke<UndoResult>('undo_last_count', { dhikrId }),
-  exportCounts: () => invoke<string>('export_counts'),
+  getHabitsReport: () => invoke<HabitsReport>('get_habits_report'),
   onEvent: <T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> =>
     listen<T>(eventName, (e) => handler(e.payload)),
 };
