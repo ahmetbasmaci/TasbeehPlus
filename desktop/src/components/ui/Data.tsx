@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { cx } from './cx';
 
 interface StatTileProps {
@@ -138,6 +138,39 @@ export function TrendBars({ label, values }: { label: string; values: readonly n
         />
       ))}
     </span>
+  );
+}
+
+/** Rows that glide to their new place when the order changes, instead of jumping. */
+export function ReorderList({ rows }: { rows: readonly { key: number; content: ReactNode }[] }) {
+  const list = useRef<HTMLUListElement>(null);
+  const tops = useRef(new Map<string, number>());
+  const order = rows.map((r) => r.key).join();
+
+  useLayoutEffect(() => {
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const next = new Map<string, number>();
+    for (const row of list.current?.children ?? []) {
+      if (!(row instanceof HTMLElement) || !row.dataset.key) continue;
+      const before = tops.current.get(row.dataset.key);
+      next.set(row.dataset.key, row.offsetTop);
+      if (still || before === undefined || before === row.offsetTop) continue;
+      row.animate([{ transform: `translateY(${before - row.offsetTop}px)` }, { transform: 'none' }], {
+        duration: 320,
+        easing: 'cubic-bezier(0.2, 0, 0, 1)',
+      });
+    }
+    tops.current = next;
+  }, [order]);
+
+  return (
+    <ul ref={list} className="space-y-2">
+      {rows.map((r) => (
+        <li key={r.key} data-key={r.key}>
+          {r.content}
+        </li>
+      ))}
+    </ul>
   );
 }
 

@@ -2,7 +2,7 @@
 //!
 //! Simulates a microphone in 10 ms callbacks with the real decode cost, so a decoder that is too slow
 //! shows up as delay. Usage: count_bench [--suite glued,mixed] [--save NAME] [--denoise off]
-//! [--voice CLIP.wav] [--wird KEY,KEY] [-v|-vv]. `--voice` turns speaker verification on, enrolled from that recording.
+//! [--vad 0.25] [--voice CLIP.wav] [--wird KEY,KEY] [-v|-vv]. `--voice` turns speaker verification on, enrolled from that recording.
 //! `--wird` tracks only those adhkar; everything else said should then count nothing.
 mod support;
 
@@ -27,6 +27,9 @@ fn main() {
     // Whisper runs on its own thread in the app and is not part of live counting.
     settings.engine_mode = "fastconformer".into();
     settings.denoiser_enabled = arg("--denoise").as_deref() != Some("off");
+    if let Some(threshold) = arg("--vad") {
+        settings.vad_threshold = threshold.parse().unwrap();
+    }
     let mut engine = AiEngine::load(&paths, &settings).unwrap();
     let clips = load_clips(&paths.project_root, arg("--suite").as_deref());
     let voice = arg("--voice").map(|file| enroll(&mut engine, &paths, &file));

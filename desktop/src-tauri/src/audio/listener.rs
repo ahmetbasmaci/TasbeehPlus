@@ -52,6 +52,11 @@ const SPEAKER_STICKY: u64 = ms(12_000) as u64;
 const DENOISE_BELOW_SNR_DB: f32 = 2.0;
 
 const MIN_ASR_DIRECT_CONFIDENCE: f32 = 0.45;
+/// Below this, the first repetition of an utterance must appear in two decodes in a row: the opening of
+/// "الله يعطيك العافية" reads as "الله أكبر" for a moment.
+const SURE_AT_ONCE_CONFIDENCE: f32 = 0.85;
+/// A dhikr surrounded by mostly other words needs a clearer reading than tasbeeh does.
+const MIN_CONFIDENCE_AMID_SPEECH: f32 = 0.70;
 const MIN_ASR_RESCUE_CONFIDENCE: f32 = 0.26;
 const CTC_RESCUE_MIN_LLR: f32 = -0.36;
 const CTC_RESCUE_MIN_MARGIN: f32 = 0.22;
@@ -101,6 +106,8 @@ pub struct TasbeehListener {
     /// Counted repetitions still inside the window, as absolute (start, end) seconds. Positions
     /// follow the latest decode, because the model refines them as more audio arrives.
     counted: Vec<(f64, f64)>,
+    /// Where the previous decode of this utterance saw repetitions, counted or not.
+    last_seen: Vec<(f64, f64)>,
     /// Start of the last repetition counted before the window was trimmed. Anything starting there or
     /// earlier is only acoustic context, and its cut-off words must never count again.
     settled_until: f64,
@@ -120,6 +127,7 @@ impl TasbeehListener {
             utterance_start: 0,
             next_decode_at: 0,
             counted: Vec::new(),
+            last_seen: Vec::new(),
             settled_until: f64::NEG_INFINITY,
             utterance_spans: Vec::new(),
             noise_rms: None,
@@ -204,6 +212,7 @@ impl TasbeehListener {
         // Dropping decoded audio keeps the next pre-roll from repeating the end of this utterance.
         self.window.clear();
         self.counted.clear();
+        self.last_seen.clear();
         self.utterance_spans.clear();
         self.utterance_start = self.position;
     }
@@ -236,12 +245,15 @@ impl TasbeehListener {
             .map(|s| (origin + s.start as f64, origin + s.end as f64))
             .collect();
         let is_new = self.track_counted(&positions);
+        let trusted = !self.utterance_spans.is_empty() || asr.mean_confidence >= SURE_AT_ONCE_CONFIDENCE;
+        let last_seen = std::mem::replace(&mut self.last_seen, positions.clone());
         let mut fresh: Vec<DhikrSpan> = spans
             .into_iter()
-            .zip(is_new)
-            .filter(|(s, is_new)| {
+            .zip(is_new.into_iter().zip(positions))
+            .filter(|(s, (is_new, position))| {
                 let settled = origin + s.end as f64 + SETTLE_SECS <= window_end;
-                *is_new && (is_final || (settled && !s.may_extend))
+                let confirmed = trusted || seen_before(&last_seen, *position);
+                *is_new && (is_final || (settled && confirmed && !s.may_extend))
             })
             .map(|(s, _)| s)
             .collect();
@@ -478,8 +490,20 @@ fn interpret(asr: &FastConformerResult, ctx: &ListenContext<'_>) -> (Vec<DhikrSp
         return (Vec::new(), "filler-veto");
     }
     let spans = match_dhikr_spans(&asr.words, ctx.dhikrs, ctx.settings.fuzzy_match_threshold);
+    if asr.mean_confidence < MIN_CONFIDENCE_AMID_SPEECH && mostly_other_words(&asr.words, &spans) {
+        return (Vec::new(), "ignored-speech");
+    }
     let decision = if spans.is_empty() { "ignored-speech" } else { "fastconformer" };
     (spans, decision)
+}
+
+fn seen_before(last_seen: &[(f64, f64)], position: (f64, f64)) -> bool {
+    last_seen.iter().any(|&seen| same_repetition(seen, position, JITTER_MAX_SECS))
+}
+
+fn mostly_other_words(words: &[TimedWord], spans: &[DhikrSpan]) -> bool {
+    let inside = |w: &&TimedWord| spans.iter().any(|s| w.start >= s.start - 0.01 && w.end <= s.end + 0.01);
+    words.iter().filter(inside).count() * 2 < words.len()
 }
 
 fn evenly_timed_words(text: &str, samples: usize) -> Vec<TimedWord> {
@@ -581,7 +605,7 @@ fn rescue_via_ctc_llr(
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed_jitter, drop_settled_words, evenly_timed_words, same_repetition};
+    use super::{mostly_other_words, seen_before, DhikrSpan, allowed_jitter, drop_settled_words, evenly_timed_words, same_repetition};
 
     #[test]
     fn tail_of_a_counted_repetition_is_not_matched_again() {
@@ -592,6 +616,29 @@ mod tests {
         drop_settled_words(&mut words, 2.0);
         assert_eq!(words[0].text, "لا");
         assert_eq!(words.len(), 4);
+    }
+
+    #[test]
+    fn a_reading_that_vanishes_is_not_confirmed() {
+        assert!(!seen_before(&[], (1.0, 1.5)));
+        assert!(!seen_before(&[(3.0, 3.5)], (1.0, 1.5)));
+        assert!(seen_before(&[(1.1, 1.4)], (1.0, 1.5)));
+    }
+
+    #[test]
+    fn dhikr_amid_other_speech_is_recognized_as_such() {
+        let words = evenly_timed_words("بعد وين كنت الله أكبر", 5 * super::SAMPLE_RATE);
+        let span = DhikrSpan {
+            dhikr_id: 1,
+            display_name: String::new(),
+            start: 3.0,
+            end: 5.0,
+            confidence: 1.0,
+            matched_text: String::new(),
+            may_extend: false,
+        };
+        assert!(mostly_other_words(&words, std::slice::from_ref(&span)));
+        assert!(!mostly_other_words(&words[2..], &[span]));
     }
 
     #[test]

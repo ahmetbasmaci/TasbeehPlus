@@ -522,6 +522,42 @@ def cer_eval(model: FastConformerCTC, sp: spm.SentencePieceProcessor, rows: List
     return 100.0 * edits_total / max(chars_total, 1)
 
 
+def export_int8(model: FastConformerCTC, int8_onnx: Path) -> None:
+    """Exports to one portable INT8 ONNX file; `model` must be on the CPU in eval mode."""
+    fp32_onnx = int8_onnx.with_name("model_universal_fp32.onnx")
+    dummy_sig = torch.randn(1, 80, 160, dtype=torch.float32)
+    dummy_len = torch.tensor([160], dtype=torch.long)
+
+    print("[EXPORT] Exporting universal FastConformer-CTC to ONNX...")
+    torch.onnx.export(
+        model,
+        (dummy_sig, dummy_len),
+        str(fp32_onnx),
+        input_names=["audio_signal", "length"],
+        output_names=["logprobs"],
+        dynamic_axes={
+            "audio_signal": {0: "batch", 2: "time"},
+            "length": {0: "batch"},
+            "logprobs": {0: "batch", 1: "out_time"},
+        },
+        opset_version=17,
+    )
+
+    print("[QUANTIZE] Quantizing FP32 ONNX -> universal CPU INT8 ONNX (Conv kept FP32)...")
+    m = onnx.load(str(fp32_onnx))
+    skip_nodes = [n.name for n in m.graph.node if n.op_type in ("Conv", "ConvTranspose", "LSTM", "GRU")]
+    quantize_dynamic(
+        str(fp32_onnx),
+        str(int8_onnx),
+        weight_type=QuantType.QInt8,
+        nodes_to_exclude=skip_nodes,
+        extra_options={"WeightSymmetric": False},
+    )
+    # Remove bulky 458MB temporary FP32 ONNX after INT8 is verified
+    if int8_onnx.exists() and int8_onnx.stat().st_size > 100_000_000:
+        fp32_onnx.unlink(missing_ok=True)
+
+
 def main() -> None:
     t0 = time.perf_counter()
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -705,39 +741,8 @@ def main() -> None:
     torch.save(best_state, str(ckpt_out))
     print(f"[SAVE] Saved PyTorch checkpoint -> {ckpt_out}")
 
-    fp32_onnx = OUT_DIR / "model_universal_fp32.onnx"
     int8_onnx = OUT_DIR / "model.int8.onnx"
-    dummy_sig = torch.randn(1, 80, 160, dtype=torch.float32)
-    dummy_len = torch.tensor([160], dtype=torch.long)
-
-    print("[EXPORT] Exporting universal FastConformer-CTC to ONNX...")
-    torch.onnx.export(
-        model,
-        (dummy_sig, dummy_len),
-        str(fp32_onnx),
-        input_names=["audio_signal", "length"],
-        output_names=["logprobs"],
-        dynamic_axes={
-            "audio_signal": {0: "batch", 2: "time"},
-            "length": {0: "batch"},
-            "logprobs": {0: "batch", 1: "out_time"},
-        },
-        opset_version=17,
-    )
-
-    print("[QUANTIZE] Quantizing FP32 ONNX -> universal CPU INT8 ONNX (Conv kept FP32)...")
-    m = onnx.load(str(fp32_onnx))
-    skip_nodes = [n.name for n in m.graph.node if n.op_type in ("Conv", "ConvTranspose", "LSTM", "GRU")]
-    quantize_dynamic(
-        str(fp32_onnx),
-        str(int8_onnx),
-        weight_type=QuantType.QInt8,
-        nodes_to_exclude=skip_nodes,
-        extra_options={"WeightSymmetric": False},
-    )
-    # Remove bulky 458MB temporary FP32 ONNX after INT8 is verified
-    if int8_onnx.exists() and int8_onnx.stat().st_size > 100_000_000:
-        fp32_onnx.unlink(missing_ok=True)
+    export_int8(model, int8_onnx)
     print(
         f"[DONE] Exported universal INT8 ONNX -> {int8_onnx} "
         f"({int8_onnx.stat().st_size / 1e6:.1f} MB) in {(time.perf_counter() - t0)/60:.1f} min"

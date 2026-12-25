@@ -59,7 +59,7 @@ export const DEFAULT_APP_SETTINGS = {
   engineMode: ENGINE_MODES.ACCURATE,
   speakerVerificationEnabled: true,
   speakerThreshold: 0.48,
-  vadThreshold: 0.38,
+  vadThreshold: 0.25,
   vadMinSilenceMs: 200,
   fuzzyMatchThreshold: 0.76,
   remindersEnabled: true,

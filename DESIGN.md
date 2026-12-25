@@ -55,12 +55,13 @@
 | `Fields` | `TextField` `SelectField` `Switch` `Segmented` `Slider` `SettingRow` `SelectRow` |
 | `Progress` | `BeadRing` `ProgressBar` `LevelMeter` |
 | `Feedback` | `Toast` `Dialog` `CountdownLine` `BeadBurst` |
-| `Data` | `StatTile` `BarChart` `GrowthChart` (مجموع متراكم) `DayCalendar` (مربع لكل يوم) `TrendBars` (داخل جدول) `DataTable` |
+| `Data` | `StatTile` `BarChart` `GrowthChart` (مجموع متراكم) `DayCalendar` (مربع لكل يوم) `TrendBars` (داخل جدول) `ReorderList` (سطور تنزلق لمكانها الجديد) `DataTable` |
 | `Hud` | `HudFrame` |
 
 ## قواعد السلوك
 
 - ما يمكن التراجع عنه يُنفَّذ فوراً مع زر «تراجع» (حذف ورد، آخر عدّ). ما لا يمكن التراجع عنه يسأل أولاً (حذف بصمة الصوت).
+- العدّاد العائم يرتّب الأوراد: الأقرب إلى هدفه أولاً، والمكتمل ينزل إلى الآخر.
 - الإعدادات تُحفظ فوراً، بلا زر حفظ.
 - الخطأ يبقى ظاهراً حتى يُغلق (`Alert`)، والتأكيد العادي يختفي وحده (`Toast`).
 - المخطط سلسلة واحدة بلون واحد؛ الرقم مكتوب فوق الأعلى فقط، والبقية عند المرور بالفأرة، والجدول تحته.

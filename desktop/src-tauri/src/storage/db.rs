@@ -29,7 +29,24 @@ impl Database {
         };
         db.ensure_schema()?;
         db.seed_defaults()?;
+        db.migrate()?;
         Ok(db)
+    }
+
+    /// One-time changes to data saved by earlier versions.
+    fn migrate(&self) -> Result<()> {
+        let conn = self.connect()?;
+        let version: i64 = conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
+        if version < 1 {
+            // The old default missed whispers. A value the user chose is left alone.
+            conn.execute(
+                "UPDATE app_settings SET settings_json = json_set(settings_json, '$.vadThreshold', ?1)
+                 WHERE abs(json_extract(settings_json, '$.vadThreshold') - 0.38) < 0.001;",
+                [f64::from((AppSettings::default().vad_threshold * 100.0).round()) / 100.0],
+            )?;
+            conn.pragma_update(None, "user_version", 1)?;
+        }
+        Ok(())
     }
 
     fn connect(&self) -> Result<Connection> {
@@ -1261,6 +1278,17 @@ mod tests {
         let wirds = db.get_dashboard_snapshot().unwrap().wirds;
         assert_eq!(wirds.len(), 5);
         assert!(wirds.iter().any(|w| w.dhikr_key == "subhanallah_wabihamdihi" && w.daily_target == 1000));
+    }
+
+    #[test]
+    fn old_hearing_default_is_raised_once_and_choices_are_kept() {
+        let db = temp_db("migrate");
+        for (saved, version, expected) in [(0.38, 0, 0.25), (0.45, 0, 0.45), (0.38, 1, 0.38)] {
+            db.save_settings(&AppSettings { vad_threshold: saved, ..Default::default() }).unwrap();
+            db.connect().unwrap().pragma_update(None, "user_version", version).unwrap();
+            let reopened = Database::open(&db.path).unwrap();
+            assert_eq!(reopened.get_settings().unwrap().vad_threshold, expected);
+        }
     }
 
     #[test]

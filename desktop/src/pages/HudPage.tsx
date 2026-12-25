@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, Check, ChevronDown, ChevronUp, GripVertical, Lock, Undo2 } from 'lucide-react';
 import { isLive, statusText } from '../components/ListenControl';
-import { cx, HudFrame, IconButton, LevelMeter, ProgressBar } from '../components/ui';
+import { cx, HudFrame, IconButton, LevelMeter, ProgressBar, ReorderList } from '../components/ui';
 import { DEFAULT_HUD_SETTINGS, TAURI_EVENTS, UI_LIMITS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
 import { tauriBridge } from '../services/tauriBridge';
@@ -90,6 +90,13 @@ function useHudData() {
   return { hud, snapshot, status, level, flash, lastName };
 }
 
+/** Closest to its goal first; a finished wird goes under everything still open. */
+function byCloseness(a: WirdProgress, b: WirdProgress): number {
+  return (
+    Number(a.isCompletedToday) - Number(b.isCompletedToday) || b.todayCount / b.dailyTarget - a.todayCount / a.dailyTarget
+  );
+}
+
 function WirdLine({ wird, justCounted }: { wird: WirdProgress; justCounted: boolean }) {
   return (
     <div className="space-y-1">
@@ -112,13 +119,11 @@ export function HudPage() {
   useTransparentWindow();
   const { hud, snapshot, status, level, flash, lastName } = useHudData();
   const live = status !== null && isLive(status);
-  const wirds = (snapshot?.wirds ?? []).slice(0, UI_LIMITS.HUD_MAX_WIRDS);
+  const wirds = [...(snapshot?.wirds ?? [])].sort(byCloseness).slice(0, UI_LIMITS.HUD_MAX_WIRDS);
   const hit = flash !== null && flash.count > 0;
   const notice = flash && (hit || hud.showTranscript) ? flash : null;
   const focus =
-    snapshot?.wirds.find((w) => hit && w.dhikrId === flash.dhikrId) ??
-    snapshot?.wirds.find((w) => !w.isCompletedToday) ??
-    wirds[0];
+    snapshot?.wirds.find((w) => hit && w.dhikrId === flash.dhikrId) ?? wirds[0];
   const small = hud.collapsed || hud.layout === 'minimal';
   const drag = hud.clickThrough ? {} : { 'data-tauri-drag-region': '' };
 
@@ -176,11 +181,14 @@ export function HudPage() {
       )}
       {!small && hud.layout === 'compact' && focus && <WirdLine wird={focus} justCounted={hit} />}
       {!small && hud.layout === 'detailed' && hud.showWirds && (
-        <div className="space-y-2 pb-1">
+        <div className="pb-1">
           {wirds.length === 0 && <p className="text-caption text-ink-2">{text.noWirds}</p>}
-          {wirds.map((w) => (
-            <WirdLine key={w.goalId} wird={w} justCounted={hit && w.dhikrId === flash.dhikrId} />
-          ))}
+          <ReorderList
+            rows={wirds.map((w) => ({
+              key: w.goalId,
+              content: <WirdLine wird={w} justCounted={hit && w.dhikrId === flash.dhikrId} />,
+            }))}
+          />
         </div>
       )}
     </HudFrame>

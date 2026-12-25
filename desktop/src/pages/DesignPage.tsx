@@ -18,6 +18,7 @@ import {
   LevelMeter,
   PageHeader,
   ProgressBar,
+  ReorderList,
   Segmented,
   SelectField,
   SelectRow,
@@ -42,6 +43,7 @@ const DAYS = Array.from({ length: 21 }, (_, i) => {
 /** Every component of the design system in one place (address: /design). See DESIGN.md. */
 export function DesignPage() {
   const theme = useTheme();
+  const [flipped, setFlipped] = useState(false);
   const [on, setOn] = useState(true);
   const [toast, setToast] = useState(0);
   const [dialog, setDialog] = useState(false);
@@ -132,6 +134,8 @@ export function DesignPage() {
         <DataTable columns={['الذكر', 'العدد']} rows={[{ key: 1, cells: ['لا إله إلا الله', 100] }]} />
       </Card>
       <Card title="القوائم">
+        <Button size="sm" onClick={() => setFlipped(!flipped)}>بدّل الترتيب</Button>
+        <ReorderList rows={(flipped ? [2, 1] : [1, 2]).map((key) => ({ key, content: `سطر ${key}` }))} />
         <SelectRow selected onSelect={() => {}}>سطر مختار</SelectRow>
         <SelectRow selected={false} onSelect={() => {}}>سطر</SelectRow>
         <EmptyState icon={BookOpenCheck} text="حالة فارغة" />

@@ -303,8 +303,9 @@ fn default_true() -> bool {
 fn default_speaker_threshold() -> f32 {
     0.48
 }
+/// Low enough for whispers: at 0.38 most of a whispered recording was never decoded at all (count_bench).
 fn default_vad_threshold() -> f32 {
-    0.38
+    0.25
 }
 fn default_vad_min_silence_ms() -> u32 {
     200
