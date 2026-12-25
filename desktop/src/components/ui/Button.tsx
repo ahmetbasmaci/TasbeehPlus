@@ -11,17 +11,26 @@ const VARIANTS: Record<Variant, string> = {
   danger: 'text-danger hover:bg-danger-soft',
 };
 
+type Size = 'lg' | 'md' | 'sm';
+
+const SIZES: Record<Size, string> = {
+  lg: 'min-h-14 px-7 text-title',
+  md: 'min-h-11 px-5 text-body',
+  sm: 'min-h-9 px-3.5 text-body',
+};
+
 interface ButtonLook {
   variant?: Variant;
-  size?: 'md' | 'sm';
+  /** `lg` is for the download page only. */
+  size?: Size;
   icon?: LucideIcon;
   children: ReactNode;
 }
 
-const buttonClass = (variant: Variant, size: 'md' | 'sm', className?: string) =>
+const buttonClass = (variant: Variant, size: Size, className?: string) =>
   cx(
-    'inline-flex items-center justify-center gap-2 rounded-control text-body font-semibold whitespace-nowrap transition duration-150 active:scale-98 disabled:pointer-events-none disabled:opacity-45',
-    size === 'md' ? 'min-h-11 px-5' : 'min-h-9 px-3.5',
+    'inline-flex items-center justify-center gap-2 rounded-control font-semibold whitespace-nowrap transition duration-150 active:scale-98 disabled:pointer-events-none disabled:opacity-45',
+    SIZES[size],
     VARIANTS[variant],
     className,
   );

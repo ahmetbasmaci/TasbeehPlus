@@ -7,6 +7,7 @@ const RING_TARGET = 33;
 export function CountingRing() {
   const [count, setCount] = useState(0);
   useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return setCount(RING_TARGET);
     const timer = window.setInterval(() => setCount((n) => Math.min(RING_TARGET, n + 1)), 160);
     return () => window.clearInterval(timer);
   }, []);

@@ -1,30 +1,62 @@
-import { Download } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { Download, Gift, Lock, WifiOff } from 'lucide-react';
 import { CountingRing, SampleWirds } from '../components/Samples';
 import { BarChart, ButtonLink, Card, HudFrame, SectionTitle } from '../components/ui';
 import { DEFAULT_HUD_SETTINGS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
 
 const text = APP_STRINGS.landing;
-const sampleWirds = APP_STRINGS.welcome.sampleWirds;
+const { sampleWirds, shortcuts, verse } = APP_STRINGS.welcome;
 const REPO = 'https://github.com/ahmetbasmaci/TasbeehPlus';
 /** Always the newest release, as long as its file keeps this name. */
 const DOWNLOAD = `${REPO}/releases/latest/download/TasbeehPlus-setup.exe`;
 const SHORTCUTS = [DEFAULT_HUD_SETTINGS.toggleShortcut, DEFAULT_HUD_SETTINGS.lockShortcut];
 const SAMPLE_HOURS = [0, 0, 0, 0, 40, 180, 240, 120, 60, 35, 50, 45, 130, 70, 30, 110, 90, 60, 170, 150, 95, 60, 35, 10];
+const FACTS = [
+  { icon: WifiOff, label: text.facts.offline },
+  { icon: Lock, label: text.facts.private },
+  { icon: Gift, label: text.facts.free },
+];
+
+function DownloadButton() {
+  return (
+    <div className="space-y-3">
+      <ButtonLink variant="primary" size="lg" icon={Download} href={DOWNLOAD}>
+        {text.download}
+      </ButtonLink>
+      <p className="text-body text-ink-2">
+        {text.requirements} <span className="md:hidden">{text.fromComputer}</span>
+      </p>
+    </div>
+  );
+}
+
+function TopBar() {
+  return (
+    <header className="sticky top-0 z-10 border-b border-line bg-canvas">
+      <a href="#content" className="sr-only focus:not-sr-only focus:absolute focus:p-4">
+        {text.skip}
+      </a>
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-3">
+        <p className="flex items-center gap-3 font-dhikr text-dhikr font-bold text-ink">
+          <img src="/icon.png" alt="" width={32} height={32} className="size-8" />
+          {APP_STRINGS.appTitle}
+        </p>
+        <ButtonLink icon={Download} href={DOWNLOAD}>
+          {text.downloadShort}
+        </ButtonLink>
+      </div>
+    </header>
+  );
+}
 
 function Hero() {
   return (
-    <section className="grid items-center gap-12 md:grid-cols-2">
+    <section className="grid items-center gap-12 py-12 md:grid-cols-2 md:py-20">
       <div className="space-y-6">
         <h1 className="text-display font-bold text-balance text-ink">{text.title}</h1>
         <p className="max-w-prose text-title text-ink-2">{text.lead}</p>
-        <div className="space-y-3">
-          <ButtonLink variant="primary" icon={Download} href={DOWNLOAD}>
-            {text.download}
-          </ButtonLink>
-          <p className="text-body text-ink-2">{text.requirements}</p>
-          <p className="text-body text-ink-2 md:hidden">{text.fromComputer}</p>
-        </div>
+        <DownloadButton />
       </div>
       <div className="flex justify-center">
         <CountingRing />
@@ -33,22 +65,47 @@ function Hero() {
   );
 }
 
+function Facts() {
+  return (
+    <ul className="flex flex-wrap justify-center gap-x-10 gap-y-4 border-y border-line py-6 text-title text-ink">
+      {FACTS.map(({ icon: Icon, label }) => (
+        <li key={label} className="flex items-center gap-3">
+          <Icon className="size-5 text-ink-2" strokeWidth={1.8} aria-hidden />
+          {label}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** One promise beside the real piece of the app that keeps it. */
+function Feature({ title, body, extra, children }: { title: string; body: string; extra?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="rise-in-view grid items-center gap-8 md:grid-cols-2 md:gap-16">
+      <div className="space-y-3">
+        <SectionTitle>{title}</SectionTitle>
+        <p className="max-w-prose text-title text-ink-2">{body}</p>
+        {extra}
+      </div>
+      {children}
+    </section>
+  );
+}
+
 function Features() {
   return (
-    <section className="space-y-6">
-      <SectionTitle>{text.featuresTitle}</SectionTitle>
-      <div className="grid gap-6 md:grid-cols-2">
-        <Card title={text.wird.title} hint={text.wird.body}>
+    <>
+      <Feature title={text.wird.title} body={text.wird.body}>
+        <Card>
           <SampleWirds rows={sampleWirds} />
         </Card>
-        <Card title={text.counter.title} hint={text.counter.body}>
-          <div className="h-28">
-            <HudFrame tint={DEFAULT_HUD_SETTINGS.accent} opacity={DEFAULT_HUD_SETTINGS.opacity} zoom={1} flash={false}>
-              <SampleWirds rows={sampleWirds.slice(0, 2)} />
-            </HudFrame>
-          </div>
-          <ul className="mt-4 space-y-1 text-body text-ink-2">
-            {APP_STRINGS.welcome.shortcuts.map((label, i) => (
+      </Feature>
+      <Feature
+        title={text.counter.title}
+        body={text.counter.body}
+        extra={
+          <ul className="space-y-1 text-title text-ink-2">
+            {shortcuts.map((label, i) => (
               <li key={label}>
                 <strong dir="ltr" className="text-ink">
                   {SHORTCUTS[i]}
@@ -57,37 +114,44 @@ function Features() {
               </li>
             ))}
           </ul>
-        </Card>
-        <Card className="md:col-span-2" title={text.habits.title} hint={text.habits.body}>
+        }
+      >
+        <div className="relative">
+          <img src="/app.webp" alt="" width={1740} height={1050} loading="lazy" className="h-auto w-full rounded-card border border-line opacity-45" />
+          <div className="absolute inset-x-6 top-6 h-28 max-w-xs">
+            <HudFrame tint={DEFAULT_HUD_SETTINGS.accent} opacity={1} zoom={1} flash={false}>
+              <SampleWirds rows={sampleWirds.slice(0, 2)} />
+            </HudFrame>
+          </div>
+        </div>
+      </Feature>
+      <Feature title={text.habits.title} body={text.habits.body}>
+        <Card>
           <BarChart
             label={text.habits.chart}
             data={SAMPLE_HOURS.map((count, h) => ({ key: String(h), label: `${String(h).padStart(2, '0')}:00`, count }))}
           />
         </Card>
-      </div>
-    </section>
+      </Feature>
+    </>
   );
 }
 
 function Install() {
   return (
-    <section className="space-y-6">
+    <section className="rise-in-view space-y-8">
       <SectionTitle>{text.installTitle}</SectionTitle>
-      <Card>
-        <ol className="space-y-5">
-          {text.installSteps.map((step, i) => (
-            <li key={step.title} className="flex gap-4">
-              <span className="text-heading font-bold text-ink-3 tabular-nums" aria-hidden>
-                {i + 1}
-              </span>
-              <span>
-                <strong className="block text-title text-ink">{step.title}</strong>
-                <span className="text-body text-ink-2">{step.body}</span>
-              </span>
-            </li>
-          ))}
-        </ol>
-      </Card>
+      <ol className="grid gap-8 md:grid-cols-3">
+        {text.installSteps.map((step, i) => (
+          <li key={step.title} className="space-y-2 border-t border-line pt-5">
+            <span className="text-heading font-bold text-ink-3 tabular-nums" aria-hidden>
+              {i + 1}
+            </span>
+            <strong className="block text-title text-ink">{step.title}</strong>
+            <p className="text-title text-ink-2">{step.body}</p>
+          </li>
+        ))}
+      </ol>
     </section>
   );
 }
@@ -95,22 +159,32 @@ function Install() {
 /** The public page people download the app from. */
 export function LandingPage() {
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-5xl space-y-20 px-6 py-8">
-        <header className="flex items-center justify-between gap-4">
-          <p className="font-dhikr text-dhikr font-bold text-ink">{APP_STRINGS.appTitle}</p>
-          <ButtonLink variant="quiet" size="sm" href={REPO}>
-            {text.source}
-          </ButtonLink>
-        </header>
-        <main className="space-y-20">
+    <>
+      <TopBar />
+      <main id="content" className="mx-auto max-w-6xl space-y-20 px-6 pb-20 md:space-y-28">
+        <div>
           <Hero />
-          <p className="text-center font-dhikr text-dhikr-lg text-balance text-ink">{APP_STRINGS.welcome.verse}</p>
-          <Features />
-          <Install />
-        </main>
-        <footer className="border-t border-line py-6 text-center text-body text-ink-2">{text.privacy}</footer>
-      </div>
-    </div>
+          <Facts />
+        </div>
+        <img
+          src="/app.webp"
+          alt={text.screenshot}
+          width={1740}
+          height={1050}
+          className="rise-in-view h-auto w-full rounded-card border border-line shadow-float"
+        />
+        <Features />
+        <Install />
+        <section className="rise-in-view flex flex-col items-center gap-8 text-center">
+          <p className="font-dhikr text-dhikr-lg text-balance text-ink">{verse}</p>
+          <DownloadButton />
+        </section>
+      </main>
+      <footer className="border-t border-line py-6 text-center">
+        <ButtonLink variant="quiet" href={REPO}>
+          {text.source}
+        </ButtonLink>
+      </footer>
+    </>
   );
 }

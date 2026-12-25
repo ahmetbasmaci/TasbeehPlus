@@ -50,7 +50,7 @@
 
 | الملف | المكوّنات |
 |---|---|
-| `Button` | `Button` (primary واحد في كل شاشة، secondary، quiet، danger)، `ButtonLink` (نفس الشكل لرابط، في صفحة التحميل)، `IconButton` (الاسم إلزامي) |
+| `Button` | `Button` (primary واحد في كل شاشة، secondary، quiet، danger)، `ButtonLink` (نفس الشكل لرابط، و`lg` في صفحة التحميل فقط)، `IconButton` (الاسم إلزامي) |
 | `Surface` | `Card` `PageHeader` `SectionTitle` `Disclosure` `EmptyState` `Badge` `Alert` |
 | `Fields` | `TextField` `SelectField` `Switch` `Segmented` `Slider` `SettingRow` `SelectRow` |
 | `Progress` | `BeadRing` `ProgressBar` `LevelMeter` `StepDots` (موقعك بين شاشات قليلة) |
@@ -60,7 +60,8 @@
 
 ## صفحة التحميل
 
-`desktop/src/site`: صفحة الموقع، من نفس القيم والمكوّنات، داكنة دائماً. البناء `pnpm build:site`، والنشر تلقائي من Cloudflare مع كل رفع إلى `main`.
+`desktop/src/site`: صفحة الموقع، من نفس القيم والمكوّنات، داكنة دائماً. الترتيب: السبحة وزر التحميل، صورة البرنامج، ثلاث مزايا بمكوّنات حيّة، التثبيت، ثم زر التحميل من جديد. لا آراء ولا أرقام غير حقيقية.
+النص فيها `title` لا `body`، و`rise-in-view` هي حركة الظهور الوحيدة. الصورة `desktop/site/public/app.webp` من البرنامج نفسه ببيانات تجريبية. البناء `pnpm build:site`، والنشر تلقائي من Cloudflare مع كل رفع إلى `main`.
 زر التحميل يفتح آخر إصدار في GitHub Releases، فاسم الملف هناك ثابت: `TasbeehPlus-setup.exe`.
 
 ## قواعد السلوك

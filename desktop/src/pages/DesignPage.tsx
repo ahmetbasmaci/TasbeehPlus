@@ -75,6 +75,7 @@ export function DesignPage() {
           <Button variant="danger">حذف</Button>
           <Button size="sm">صغير</Button>
           <ButtonLink href="/design">رابط</ButtonLink>
+          <ButtonLink size="lg" href="/design">رابط كبير</ButtonLink>
           <SectionTitle>عنوان قسم</SectionTitle>
           <Button disabled>معطّل</Button>
           <IconButton icon={Pencil} label="تعديل" />

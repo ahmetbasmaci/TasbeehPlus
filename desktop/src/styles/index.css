@@ -126,6 +126,28 @@ html.overlay-mode #root {
   background: transparent;
 }
 
+/* The download page scrolls like any web page; the app's windows never do. */
+html.page-mode {
+  scroll-behavior: smooth;
+}
+html.page-mode,
+html.page-mode body,
+html.page-mode #root {
+  height: auto;
+  overflow: visible;
+}
+
+/* Rises as it is scrolled into view. Without support or with reduced motion it is simply there. */
+@utility rise-in-view {
+  @supports (animation-timeline: view()) {
+    @media (prefers-reduced-motion: no-preference) {
+      animation: rise linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 45%;
+    }
+  }
+}
+
 @utility hud-glass {
   background-color: color-mix(in srgb, var(--hud) calc(var(--hud-opacity) * 100%), transparent);
   backdrop-filter: blur(12px);
