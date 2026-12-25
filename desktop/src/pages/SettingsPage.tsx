@@ -245,6 +245,7 @@ export function SettingsPage() {
   const settings = useTasbeehStore((s) => s.settings);
   const microphones = useTasbeehStore((s) => s.microphones);
   const hasVoice = useTasbeehStore((s) => s.status.hasVoiceProfile);
+  const version = useTasbeehStore((s) => s.update?.currentVersion);
   const accurateAvailable = useTasbeehStore((s) => s.status.accurateAvailable);
   const { saveSettings, updateHudSettings, refreshMicrophones } = useTasbeehStore.getState();
   const [testing, setTesting] = useState(false);
@@ -342,6 +343,10 @@ export function SettingsPage() {
         </SettingRow>
         <SettingRow title={text.tray} hint={text.trayHint}>
           <Switch label={text.tray} checked={settings.minimizeToTray} onChange={(minimizeToTray) => patch({ minimizeToTray })} />
+        </SettingRow>
+        <SettingRow title={APP_STRINGS.update.auto} hint={APP_STRINGS.update.autoHint}>
+          {version && <Badge>{APP_STRINGS.update.version(version)}</Badge>}
+          <Switch label={APP_STRINGS.update.auto} checked={settings.autoUpdate} onChange={(autoUpdate) => patch({ autoUpdate })} />
         </SettingRow>
         <SettingRow title={text.welcome}>
           <Button size="sm" onClick={() => patch({ onboarded: false })}>

@@ -196,8 +196,15 @@ export interface AppSettings {
   celebrationsEnabled: boolean;
   denoiserEnabled: boolean;
   minimizeToTray: boolean;
+  autoUpdate: boolean;
   onboarded: boolean;
   hud: HudSettings;
+}
+
+export interface UpdateState {
+  currentVersion: string;
+  /** Downloaded and checked, waiting for the user. */
+  readyVersion: string | null;
 }
 
 export interface CelebrationPayload {

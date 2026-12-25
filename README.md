@@ -61,7 +61,9 @@ TasbeehPlus/
 1. `scripts\set-version.ps1 2.1.0` يغيّر الرقم في كل الملفات.
 2. `scripts\build-app.ps1` ثم `scripts\build-installer.ps1`.
 3. commit ثم push.
-4. إصدار جديد على GitHub بتاج `v2.1.0`، ومعه الملف `TasbeehPlus-setup.exe` بهذا الاسم نفسه، من غير تعليمه Pre-release.
+4. إصدار جديد على GitHub بتاج `v2.1.0`، ومعه الملفان `TasbeehPlus-setup.exe` و`latest.json` بهذين الاسمين، من غير تعليمه Pre-release.
+
+البرامج المثبّتة (من 2.1.0 وما بعدها) تقرأ `latest.json` من آخر إصدار، وتنزّل النسخة الجديدة وحدها، وتثبّتها بضغطة من المستخدم. لا تقبل إلا ملفاً موقّعاً بالمفتاح `%USERPROFILE%\.tauri\tasbeehplus.key`. هذا المفتاح سري ولا يُرفع أبداً، وإذا ضاع لا تعود النسخ المثبّتة قادرة على التحديث، فاحتفظ بنسخة احتياطية منه.
 
 ---
 

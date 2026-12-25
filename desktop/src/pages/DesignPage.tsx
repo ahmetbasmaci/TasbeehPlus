@@ -17,6 +17,7 @@ import {
   HudFrame,
   IconButton,
   LevelMeter,
+  Notice,
   PageHeader,
   ProgressBar,
   ReorderList,
@@ -98,6 +99,7 @@ export function DesignPage() {
           ))}
           <ProgressBar plain value={40} target={100} label="قياس عادي" />
           <StepDots label="خطوات" step={1} total={4} />
+          <Notice title="نسخة جديدة جاهزة" hint="خبر هادئ ينتظر ضغطة" action={<Button size="sm">حدّث الآن</Button>} />
           <Button size="sm" onClick={() => setToast(Date.now())}>أظهر الإشعار</Button>
           <Button size="sm" onClick={() => setDialog(true)}>افتح النافذة</Button>
         </div>

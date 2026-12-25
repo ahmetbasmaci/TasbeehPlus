@@ -1,10 +1,10 @@
-import { BarChart3, BookOpenCheck, Fingerprint, PictureInPicture2, Settings, Sun } from 'lucide-react';
+import { BarChart3, BookOpenCheck, Download, Fingerprint, PictureInPicture2, Settings, Sun } from 'lucide-react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { APP_ROUTES, UI_LIMITS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
 import { useTasbeehStore } from '../store/useTasbeehStore';
 import { ListenControl } from './ListenControl';
-import { Alert, Button, cx, Toast } from './ui';
+import { Alert, Button, cx, Notice, Toast } from './ui';
 import { Welcome } from './Welcome';
 import { CelebrationCard, ReminderCard } from './WirdCards';
 
@@ -15,6 +15,26 @@ const NAV_ITEMS = [
   { to: APP_ROUTES.VOICE, label: APP_STRINGS.nav.voice, icon: Fingerprint },
   { to: APP_ROUTES.SETTINGS, label: APP_STRINGS.nav.settings, icon: Settings },
 ] as const;
+
+const updateText = APP_STRINGS.update;
+
+function UpdateNotice() {
+  const ready = useTasbeehStore((s) => s.update?.readyVersion);
+  const updating = useTasbeehStore((s) => s.isUpdating);
+  const install = useTasbeehStore((s) => s.installUpdate);
+  if (!ready) return null;
+  return (
+    <Notice
+      title={updateText.ready}
+      hint={updateText.hint}
+      action={
+        <Button size="sm" icon={Download} disabled={updating} onClick={() => void install()}>
+          {updating ? updateText.installing : updateText.install}
+        </Button>
+      }
+    />
+  );
+}
 
 function Sidebar() {
   const counterOn = useTasbeehStore((s) => s.settings?.hud.enabled ?? false);
@@ -40,6 +60,7 @@ function Sidebar() {
           </NavLink>
         ))}
       </nav>
+      <UpdateNotice />
       <Button variant="quiet" size="sm" icon={PictureInPicture2} aria-pressed={counterOn} onClick={() => void toggleHud()}>
         {counterOn ? APP_STRINGS.actions.hideCounter : APP_STRINGS.actions.showCounter}
       </Button>

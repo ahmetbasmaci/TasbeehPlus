@@ -11,6 +11,7 @@ import type {
   PipelineStatus,
   RecognitionEvent,
   ReminderPayload,
+  UpdateState,
   WirdProgress,
 } from '../types/models';
 
@@ -36,6 +37,8 @@ interface TasbeehState {
   enrollProgress: number;
   isEnrolling: boolean;
   errorMessage: string | null;
+  update: UpdateState | null;
+  isUpdating: boolean;
 
   hydrate: () => Promise<void>;
   refreshSnapshot: () => Promise<void>;
@@ -46,6 +49,8 @@ interface TasbeehState {
   pushRecognition: (ev: RecognitionEvent) => void;
   setEnrollProgress: (progress: number) => void;
   setSnapshot: (snapshot: DashboardSnapshot) => void;
+  setUpdateReady: (version: string) => void;
+  installUpdate: () => Promise<void>;
   setFocus: (dhikrId: number) => void;
   showNotice: (text: string, undo?: () => Promise<void>) => void;
   dismissNotice: () => void;
@@ -96,18 +101,21 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
   enrollProgress: 0,
   isEnrolling: false,
   errorMessage: null,
+  update: null,
+  isUpdating: false,
 
   hydrate: async () => {
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
-        const [snapshot, status, settings, microphones] = await Promise.all([
+        const [snapshot, status, settings, microphones, update] = await Promise.all([
           tauriBridge.getDashboardSnapshot(),
           tauriBridge.getPipelineStatus(),
           tauriBridge.getSettings(),
           tauriBridge.listMicrophones(),
+          tauriBridge.getUpdateState(),
         ]);
-        set({ snapshot, status, settings, microphones, errorMessage: null });
+        set({ snapshot, status, settings, microphones, update, errorMessage: null });
         return;
       } catch (err) {
         lastErr = err;
@@ -162,6 +170,20 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
   setEnrollProgress: (enrollProgress) => set({ enrollProgress }),
 
   setSnapshot: (snapshot) => set({ snapshot }),
+  setUpdateReady: (readyVersion) =>
+    set(({ update }) => ({ update: { currentVersion: update?.currentVersion ?? '', readyVersion } })),
+
+  // On success the app closes, so only a failure comes back here.
+  installUpdate: async () => {
+    set({ isUpdating: true, errorMessage: null });
+    try {
+      await tauriBridge.installUpdate();
+    } catch (err) {
+      console.error(err);
+      set({ isUpdating: false, errorMessage: APP_STRINGS.update.failed });
+    }
+  },
+
   setFocus: (focusDhikrId) => set({ focusDhikrId }),
   showNotice: (text, undo) => set({ notice: { id: Date.now(), text, undo } }),
   dismissNotice: () => set({ notice: null }),

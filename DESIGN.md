@@ -54,7 +54,7 @@
 | `Surface` | `Card` `PageHeader` `SectionTitle` `Disclosure` `EmptyState` `Badge` `Alert` |
 | `Fields` | `TextField` `SelectField` `Switch` `Segmented` `Slider` `SettingRow` `SelectRow` |
 | `Progress` | `BeadRing` `ProgressBar` `LevelMeter` `StepDots` (موقعك بين شاشات قليلة) |
-| `Feedback` | `Toast` `Dialog` `CountdownLine` `BeadBurst` |
+| `Feedback` | `Toast` `Notice` (خبر جيد ينتظر ضغطة واحدة، مثل نسخة جديدة) `Dialog` `CountdownLine` `BeadBurst` |
 | `Data` | `StatTile` `BarChart` `GrowthChart` (مجموع متراكم) `DayCalendar` (مربع لكل يوم) `TrendBars` (داخل جدول) `ReorderList` (سطور تنزلق لمكانها الجديد، ومع `visibleRows` يظهر عدد محدد والباقي بالتمرير) `DataTable` |
 | `Hud` | `HudFrame` |
 
@@ -71,6 +71,8 @@
 - شاشة الترحيب (`Welcome`) تظهر أول مرة فقط: أربع خطوات، صورة وعنوان وجملة واحدة لكل خطوة.
 - الإعدادات تُحفظ فوراً، بلا زر حفظ.
 - الخطأ يبقى ظاهراً حتى يُغلق (`Alert`)، والتأكيد العادي يختفي وحده (`Toast`).
+- أزرار العدّاد العائم تختفي وهو مقفل. أيقونة الميكروفون تعرض حالته الآن، واسمها يقول ما تفعله الضغطة.
+- التحديث ينزل بصمت، ويظهر `Notice` في القائمة الجانبية فقط عندما يكون جاهزاً. لا يُثبَّت بلا ضغطة، والفشل في التنزيل لا يظهر لأن انقطاع الإنترنت عادي.
 - المخطط سلسلة واحدة بلون واحد؛ الرقم مكتوب فوق الأعلى فقط، والبقية عند المرور بالفأرة، والجدول تحته.
 
 ## النصوص

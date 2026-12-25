@@ -8,6 +8,7 @@ import type {
   HudSettings,
   PipelineStatus,
   UndoResult,
+  UpdateState,
 } from '../types/models';
 
 export const tauriBridge = {
@@ -59,6 +60,9 @@ export const tauriBridge = {
   restoreWirdGoal: (goalId: number) => invoke<DashboardSnapshot>('restore_wird_goal', { goalId }),
   undoLastCount: (dhikrId: number | null = null) => invoke<UndoResult>('undo_last_count', { dhikrId }),
   getHabitsReport: () => invoke<HabitsReport>('get_habits_report'),
+  getUpdateState: () => invoke<UpdateState>('get_update_state'),
+  installUpdate: () => invoke<void>('install_update'),
+  showMainWindow: () => invoke<void>('show_main_window'),
   onEvent: <T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> =>
     listen<T>(eventName, (e) => handler(e.payload)),
 };

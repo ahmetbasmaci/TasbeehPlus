@@ -22,6 +22,13 @@ foreach ($dll in "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntim
     Copy-Item (Join-Path $Crt.FullName $dll) $Staging -Force
 }
 
+# Installed copies accept an update only if it is signed with this key. It must never enter the repository,
+# and without it they can no longer be updated: keep a backup.
+$Key = Join-Path $env:USERPROFILE ".tauri\tasbeehplus.key"
+if (-not (Test-Path $Key)) { throw "The signing key is missing: $Key. Restore it from the backup." }
+$env:TAURI_SIGNING_PRIVATE_KEY = $Key
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+
 Push-Location (Join-Path $ProjectRoot "desktop")
 try {
     npx tauri bundle --bundles nsis --config src-tauri/installer.conf.json
@@ -33,5 +40,16 @@ try {
 $Version = (Get-Content (Join-Path $Tauri "tauri.conf.json") -Raw | ConvertFrom-Json).version
 $Nsis = Join-Path $Tauri "target\release\bundle\nsis"
 $Setup = Join-Path $Nsis "TasbeehPlus-setup.exe"
-Copy-Item (Join-Path $Nsis "TasbeehPlus_${Version}_x64-setup.exe") $Setup -Force
+$Built = Join-Path $Nsis "TasbeehPlus_${Version}_x64-setup.exe"
+Copy-Item $Built $Setup -Force
+# Installed copies read this file from the latest release to learn about a newer version.
+$Manifest = [ordered]@{
+    version   = $Version
+    pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    platforms = @{ "windows-x86_64" = [ordered]@{
+        signature = [IO.File]::ReadAllText("$Built.sig").Trim()
+        url       = "https://github.com/ahmetbasmaci/TasbeehPlus/releases/download/v$Version/TasbeehPlus-setup.exe"
+    } }
+}
+[IO.File]::WriteAllText((Join-Path $Nsis "latest.json"), ($Manifest | ConvertTo-Json -Depth 5))
 Write-Host ("[DONE] v{0}: {1} ({2:N0} MB)" -f $Version, $Setup, ((Get-Item $Setup).Length / 1MB)) -ForegroundColor Green

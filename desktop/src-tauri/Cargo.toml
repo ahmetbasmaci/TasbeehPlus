@@ -1,6 +1,6 @@
 [package]
 name = "tasbeehplus-desktop"
-version = "2.0.0"
+version = "2.1.0"
 description = "TasbeehPlus - Ultra-Fast Local GPU-Accelerated Arabic Tasbeeh Companion"
 authors = ["TasbeehPlus"]
 edition = "2021"
@@ -28,6 +28,7 @@ parking_lot = "0.12"
 rusqlite = { version = "0.32", features = ["bundled"] }
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
 rustfft = "6.4"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
 
 [profile.release]
 opt-level = 3

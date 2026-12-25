@@ -5,6 +5,7 @@ pub mod config;
 pub mod domain;
 pub mod hotkey;
 pub mod storage;
+pub mod updates;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -82,14 +83,14 @@ pub fn sync_hud_window(app: &AppHandle, hud: &HudSettings, active_wird_count: us
     };
 
     let (base_w, base_h) = if hud.collapsed {
-        (286.0, 58.0)
+        (334.0, 58.0)
     } else {
         match hud.layout.as_str() {
-            "minimal" => (286.0, 62.0),
+            "minimal" => (334.0, 62.0),
             "compact" => (388.0, 118.0),
             _ => {
                 let wird_rows = if hud.show_wirds { active_wird_count.clamp(1, HUD_VISIBLE_WIRDS) } else { 0 };
-                (340.0, 92.0 + 35.0 * wird_rows as f64)
+                (372.0, 92.0 + 35.0 * wird_rows as f64)
             }
         }
     };
@@ -137,6 +138,14 @@ pub fn sync_hud_window(app: &AppHandle, hud: &HudSettings, active_wird_count: us
     HUD_PROGRAMMATIC_MOVE.store(false, Ordering::SeqCst);
 }
 
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
 fn prepend_runtime_path(paths: &AppPaths) {
     if paths.sherpa_lib_dir.exists() {
         let mut new_paths = vec![paths.sherpa_lib_dir.clone()];
@@ -160,6 +169,7 @@ pub fn run() {
     let paths_for_setup = paths.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let handle = app.handle().clone();
             let pipeline = AudioPipeline::new(paths_for_setup.clone(), db_for_setup.clone(), handle.clone())?;
@@ -175,6 +185,7 @@ pub fn run() {
                 db: db_for_setup.clone(),
                 pipeline: Arc::clone(&pipeline),
                 hotkeys,
+                updates: updates::Updates::start(handle.clone(), db_for_setup.clone()),
             });
 
             // Build native system tray
@@ -213,12 +224,7 @@ pub fn run() {
                 .tooltip("تسبيح بلس")
                 .menu(&tray_menu)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
-                    }
+                    "show" => show_main_window(app),
                     "toggle_hud" => hotkey::toggle_hud(app),
                     "toggle_hud_lock" => hotkey::toggle_hud_lock(app),
                     "toggle" => {
@@ -244,10 +250,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        if let Some(win) = tray.app_handle().get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
+                        show_main_window(tray.app_handle());
                     }
                 })
                 .build(app)?;
@@ -400,6 +403,9 @@ pub fn run() {
             commands::restore_wird_goal,
             commands::undo_last_count,
             commands::get_habits_report,
+            commands::get_update_state,
+            commands::install_update,
+            commands::show_main_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TasbeehPlus");

@@ -349,6 +349,9 @@ pub struct AppSettings {
     pub denoiser_enabled: bool,
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
+    /// Look for a newer version and download it. Installing always waits for the user.
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
     /// The welcome screen was finished or skipped.
     #[serde(default)]
     pub onboarded: bool,
@@ -420,6 +423,7 @@ impl Default for AppSettings {
             celebrations_enabled: true,
             denoiser_enabled: true,
             minimize_to_tray: true,
+            auto_update: true,
             onboarded: false,
             hud: HudSettings::default(),
         }

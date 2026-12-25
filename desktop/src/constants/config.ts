@@ -21,6 +21,7 @@ export const TAURI_EVENTS = {
   SNAPSHOT_UPDATED: 'tasbeeh://snapshot-updated',
   SETTINGS_UPDATED: 'tasbeeh://settings-updated',
   ENROLL_PROGRESS: 'tasbeeh://enroll-progress',
+  UPDATE_READY: 'tasbeeh://update-ready',
 } as const;
 
 export const ENGINE_MODES = { ACCURATE: 'pro_hybrid', FAST: 'fastconformer' } as const;
@@ -73,6 +74,7 @@ export const DEFAULT_APP_SETTINGS = {
   celebrationsEnabled: true,
   denoiserEnabled: true,
   minimizeToTray: true,
+  autoUpdate: true,
   onboarded: true,
   hud: DEFAULT_HUD_SETTINGS,
 };

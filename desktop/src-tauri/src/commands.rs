@@ -10,6 +10,7 @@ use crate::domain::{
 };
 use crate::hotkey::HotkeyManager;
 use crate::storage::db::Database;
+use crate::updates::{UpdateState, Updates};
 
 static REMINDER_PREVIEW_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -17,6 +18,7 @@ pub struct AppState {
     pub db: Database,
     pub pipeline: Arc<AudioPipeline>,
     pub hotkeys: Arc<HotkeyManager>,
+    pub updates: Arc<Updates>,
 }
 
 fn emit_snapshot_and_sync_hud(app: &AppHandle, db: &Database, snapshot: &DashboardSnapshot) {
@@ -398,6 +400,22 @@ pub fn report_missed_dhikr(
 #[tauri::command]
 pub fn get_habits_report(state: State<'_, AppState>) -> Result<HabitsReport, String> {
     state.db.get_habits_report().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_update_state(app: AppHandle, state: State<'_, AppState>) -> UpdateState {
+    state.updates.state(&app)
+}
+
+/// Async, so the window stays alive while the file is read and checked.
+#[tauri::command]
+pub async fn install_update(state: State<'_, AppState>) -> Result<(), String> {
+    state.updates.install().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) {
+    crate::show_main_window(&app);
 }
 
 #[tauri::command]

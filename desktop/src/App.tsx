@@ -36,6 +36,7 @@ function MainAppCoordinator() {
     showReminder,
     setEnrollProgress,
     setSnapshot,
+    setUpdateReady,
   } = useTasbeehStore.getState();
 
   useEffect(() => {
@@ -52,6 +53,7 @@ function MainAppCoordinator() {
       tauriBridge.onEvent<ReminderPayload>(TAURI_EVENTS.REMINDER_TICK, showReminder),
       tauriBridge.onEvent<number>(TAURI_EVENTS.ENROLL_PROGRESS, setEnrollProgress),
       tauriBridge.onEvent<DashboardSnapshot>(TAURI_EVENTS.SNAPSHOT_UPDATED, setSnapshot),
+      tauriBridge.onEvent<string>(TAURI_EVENTS.UPDATE_READY, setUpdateReady),
     ]);
 
     return () => {
@@ -68,6 +70,7 @@ function MainAppCoordinator() {
     showReminder,
     setEnrollProgress,
     setSnapshot,
+    setUpdateReady,
   ]);
 
   return (

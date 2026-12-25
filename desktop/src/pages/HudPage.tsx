@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeftRight, Check, ChevronDown, ChevronUp, GripVertical, Lock, Undo2 } from 'lucide-react';
+import { AppWindow, ArrowLeftRight, Check, ChevronDown, ChevronUp, GripVertical, Lock, Mic, MicOff, Undo2 } from 'lucide-react';
 import { isLive, statusText } from '../components/ListenControl';
 import { cx, HudFrame, IconButton, LevelMeter, ProgressBar, ReorderList } from '../components/ui';
 import { DEFAULT_HUD_SETTINGS, TAURI_EVENTS, UI_LIMITS } from '../constants/config';
@@ -88,7 +88,21 @@ function useHudData() {
     };
   }, []);
 
-  return { hud, snapshot, status, level, flash, lastName };
+  /** Off releases the microphone; it does not only pause. */
+  const toggleMic = async () => {
+    if (!status) return;
+    const { startListening, resumeListening, stopListening } = tauriBridge;
+    const next = isLive(status) ? stopListening : status.isListening ? resumeListening : startListening;
+    try {
+      setStatus(await next());
+    } catch (err) {
+      setFlash({ id: Date.now(), dhikrId: null, text: String(err), count: 0 });
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setFlash(null), UI_LIMITS.HUD_HIT_FLASH_MS);
+    }
+  };
+
+  return { hud, snapshot, status, level, flash, lastName, toggleMic };
 }
 
 function WirdLine({ wird, justCounted }: { wird: WirdProgress; justCounted: boolean }) {
@@ -111,7 +125,7 @@ function WirdLine({ wird, justCounted }: { wird: WirdProgress; justCounted: bool
 
 export function HudPage() {
   useTransparentWindow();
-  const { hud, snapshot, status, level, flash, lastName } = useHudData();
+  const { hud, snapshot, status, level, flash, lastName, toggleMic } = useHudData();
   const live = status !== null && isLive(status);
   const wirds = [...(snapshot?.wirds ?? [])].sort(byCloseness);
   const hit = flash !== null && flash.count > 0;
@@ -147,6 +161,14 @@ export function HudPage() {
       </span>
       {!hud.clickThrough && (
         <div className="flex shrink-0">
+          <IconButton size="sm" icon={AppWindow} label={text.openApp} onClick={() => void tauriBridge.showMainWindow()} />
+          <IconButton
+            size="sm"
+            icon={live ? Mic : MicOff}
+            label={live ? text.micOff : text.micOn}
+            disabled={!status?.modelsReady}
+            onClick={() => void toggleMic()}
+          />
           <IconButton size="sm" icon={Undo2} label={APP_STRINGS.today.undoLast} disabled={!snapshot?.todayTotal} onClick={() => void tauriBridge.undoLastCount()} />
           {!small && (
             <IconButton size="sm" icon={ArrowLeftRight} label={text.flip} onClick={() => void tauriBridge.flipHudSide()} />

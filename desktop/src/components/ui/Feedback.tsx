@@ -35,6 +35,19 @@ export function Toast({ id, text, durationMs, actionLabel, onAction, onClose }: 
   );
 }
 
+/** Good news that waits quietly, for as long as needed, for one press. */
+export function Notice({ title, hint, action }: { title: string; hint: string; action: ReactNode }) {
+  return (
+    <div role="status" className="flex animate-rise flex-col gap-3 rounded-card border border-line bg-sunken p-4">
+      <div>
+        <p className="text-body font-semibold text-ink">{title}</p>
+        <p className="text-caption text-ink-2">{hint}</p>
+      </div>
+      {action}
+    </div>
+  );
+}
+
 export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
