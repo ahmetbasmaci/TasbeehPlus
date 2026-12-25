@@ -6,6 +6,7 @@ import {
   BarChart,
   BeadRing,
   Button,
+  ButtonLink,
   Card,
   DataTable,
   DayCalendar,
@@ -21,6 +22,7 @@ import {
   ReorderList,
   Segmented,
   SelectField,
+  SectionTitle,
   SelectRow,
   SettingRow,
   Slider,
@@ -72,6 +74,8 @@ export function DesignPage() {
           <Button variant="quiet">هادئ</Button>
           <Button variant="danger">حذف</Button>
           <Button size="sm">صغير</Button>
+          <ButtonLink href="/design">رابط</ButtonLink>
+          <SectionTitle>عنوان قسم</SectionTitle>
           <Button disabled>معطّل</Button>
           <IconButton icon={Pencil} label="تعديل" />
           <IconButton icon={Trash2} tone="danger" label="حذف" />

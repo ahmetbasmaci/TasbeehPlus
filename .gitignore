@@ -25,6 +25,7 @@ training/eval_report.json
 # Frontend & Rust / Tauri build artifacts
 desktop/node_modules/
 desktop/dist/
+desktop/dist-site/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 

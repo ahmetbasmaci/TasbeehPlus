@@ -1,27 +1,13 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Mic } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { APP_ROUTES } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
 import { useTasbeehStore } from '../store/useTasbeehStore';
-import { BeadRing, Button, HudFrame, LevelMeter, ProgressBar, StepDots } from './ui';
+import { CountingRing, SampleWirds } from './Samples';
+import { Button, HudFrame, LevelMeter, StepDots } from './ui';
 
 const text = APP_STRINGS.welcome;
-const RING_TARGET = 33;
-
-/** The misbaha counting by itself, slowly. */
-function CountingRing() {
-  const [count, setCount] = useState(0);
-  useEffect(() => {
-    const timer = window.setInterval(() => setCount((n) => Math.min(RING_TARGET, n + 1)), 160);
-    return () => window.clearInterval(timer);
-  }, []);
-  return (
-    <BeadRing value={count} target={RING_TARGET} level={0} live={false}>
-      <p className="text-count font-bold text-ink tabular-nums">{count}</p>
-    </BeadRing>
-  );
-}
 
 function Listening() {
   const level = useTasbeehStore((s) => s.audioLevel);
@@ -32,24 +18,6 @@ function Listening() {
       </span>
       <LevelMeter level={Math.max(0.25, level)} live />
       <p className="font-dhikr text-dhikr-lg font-bold text-ink">{text.voiceSample}</p>
-    </div>
-  );
-}
-
-function Lines({ rows }: { rows: readonly { name: string; count: number; target: number }[] }) {
-  return (
-    <div className="w-full space-y-4">
-      {rows.map((w) => (
-        <div key={w.name} className="space-y-1.5">
-          <p className="flex justify-between gap-4 text-body text-ink">
-            <span className="font-semibold">{w.name}</span>
-            <span className="text-ink-2 tabular-nums">
-              <strong className="text-ink">{w.count}</strong> / {w.target}
-            </span>
-          </p>
-          <ProgressBar value={w.count} target={w.target} label={w.name} />
-        </div>
-      ))}
     </div>
   );
 }
@@ -71,10 +39,10 @@ export function Welcome() {
   const pictures: ReactNode[] = [
     <CountingRing />,
     <Listening />,
-    <Lines rows={text.sampleWirds} />,
+    <SampleWirds rows={text.sampleWirds} />,
     <div className="h-48 w-full">
       <HudFrame tint={settings.hud.accent} opacity={settings.hud.opacity} zoom={1} flash={false}>
-        <Lines rows={text.sampleWirds} />
+        <SampleWirds rows={text.sampleWirds} />
       </HudFrame>
     </div>,
   ];

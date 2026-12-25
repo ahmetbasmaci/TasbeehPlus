@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { cx } from './cx';
 
@@ -11,12 +11,22 @@ const VARIANTS: Record<Variant, string> = {
   danger: 'text-danger hover:bg-danger-soft',
 };
 
-interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+interface ButtonLook {
   variant?: Variant;
   size?: 'md' | 'sm';
   icon?: LucideIcon;
   children: ReactNode;
 }
+
+const buttonClass = (variant: Variant, size: 'md' | 'sm', className?: string) =>
+  cx(
+    'inline-flex items-center justify-center gap-2 rounded-control text-body font-semibold whitespace-nowrap transition duration-150 active:scale-98 disabled:pointer-events-none disabled:opacity-45',
+    size === 'md' ? 'min-h-11 px-5' : 'min-h-9 px-3.5',
+    VARIANTS[variant],
+    className,
+  );
+
+type ButtonProps = ButtonLook & ButtonHTMLAttributes<HTMLButtonElement>;
 
 export function Button({
   variant = 'secondary',
@@ -29,17 +39,29 @@ export function Button({
   return (
     <button
       type="button"
-      className={cx(
-        'inline-flex items-center justify-center gap-2 rounded-control text-body font-semibold whitespace-nowrap transition duration-150 active:scale-98 disabled:pointer-events-none disabled:opacity-45',
-        size === 'md' ? 'min-h-11 px-5' : 'min-h-9 px-3.5',
-        VARIANTS[variant],
-        className,
-      )}
+      className={buttonClass(variant, size, className)}
       {...rest}
     >
       {Icon && <Icon className="size-4 shrink-0" strokeWidth={2} aria-hidden />}
       <span>{children}</span>
     </button>
+  );
+}
+
+/** Looks like a button, opens an address: only for the download page. */
+export function ButtonLink({
+  variant = 'secondary',
+  size = 'md',
+  icon: Icon,
+  className,
+  children,
+  ...rest
+}: ButtonLook & AnchorHTMLAttributes<HTMLAnchorElement>) {
+  return (
+    <a className={buttonClass(variant, size, className)} {...rest}>
+      {Icon && <Icon className="size-4 shrink-0" strokeWidth={2} aria-hidden />}
+      <span>{children}</span>
+    </a>
   );
 }
 

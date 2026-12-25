@@ -40,6 +40,11 @@ export function PageHeader({ title, hint, action }: { title: string; hint?: stri
   );
 }
 
+/** Names a group of cards on a long page. */
+export function SectionTitle({ children }: { children: ReactNode }) {
+  return <h2 className="text-heading font-bold text-ink">{children}</h2>;
+}
+
 /** Optional detail that stays folded until asked for. */
 export function Disclosure({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
