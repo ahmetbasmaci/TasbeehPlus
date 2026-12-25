@@ -1,127 +1,157 @@
-@import "tailwindcss";
+@import '@fontsource/ibm-plex-sans-arabic/arabic-400.css';
+@import '@fontsource/ibm-plex-sans-arabic/arabic-500.css';
+@import '@fontsource/ibm-plex-sans-arabic/arabic-600.css';
+@import '@fontsource/ibm-plex-sans-arabic/arabic-700.css';
+@import '@fontsource/ibm-plex-sans-arabic/latin-400.css';
+@import '@fontsource/ibm-plex-sans-arabic/latin-500.css';
+@import '@fontsource/ibm-plex-sans-arabic/latin-600.css';
+@import '@fontsource/ibm-plex-sans-arabic/latin-700.css';
+@import '@fontsource/amiri/arabic-400.css';
+@import '@fontsource/amiri/arabic-700.css';
+@import 'tailwindcss';
+@import './tokens.css';
 
-:root {
-  --bg-canvas: #090d10;
-  --bg-surface: #10171c;
-  --bg-elevated: #162026;
-  --bg-hover: #1c2830;
-  --border-subtle: rgba(236, 243, 240, 0.08);
-  --border-strong: rgba(236, 243, 240, 0.16);
-  --text-primary: #ecf3f0;
-  --text-secondary: #9cb3aa;
-  --text-muted: #6c857c;
-  --emerald-primary: #10b981;
-  --emerald-bright: #34d399;
-  --emerald-soft: rgba(16, 185, 129, 0.14);
-  --gold-primary: #d4a853;
-  --gold-bright: #f3c872;
-  --gold-soft: rgba(212, 168, 83, 0.14);
-  --danger-primary: #ef4444;
-  --danger-soft: rgba(239, 68, 68, 0.14);
-  --font-ui: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, sans-serif;
-  --font-dhikr: 'Amiri', 'IBM Plex Sans Arabic', Georgia, serif;
+/* Tailwind's own palette, sizes, radii and shadows are switched off: only the design system's exist. */
+@theme inline {
+  --color-*: initial;
+  --text-*: initial;
+  --radius-*: initial;
+  --shadow-*: initial;
+  --font-*: initial;
+
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-sunken: var(--sunken);
+  --color-line: var(--line);
+  --color-field-line: var(--field-line);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-accent: var(--accent);
+  --color-accent-fill: var(--accent-fill);
+  --color-accent-fill-hover: var(--accent-fill-hover);
+  --color-on-accent: var(--on-accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-done: var(--done);
+  --color-done-fill: var(--done-fill);
+  --color-done-soft: var(--done-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-bead: var(--bead);
+  --color-focus: var(--focus);
+  --color-scrim: var(--scrim);
+
+  --font-ui: var(--ui-font);
+  --font-dhikr: var(--dhikr-font);
+
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1.6;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.7;
+  --text-title: 1.0625rem;
+  --text-title--line-height: 1.5;
+  --text-heading: 1.5rem;
+  --text-heading--line-height: 1.4;
+  --text-dhikr: 1.3125rem;
+  --text-dhikr--line-height: 1.7;
+  --text-dhikr-lg: 2rem;
+  --text-dhikr-lg--line-height: 1.6;
+  --text-count: 5.5rem;
+  --text-count--line-height: 1;
+
+  --radius-control: 0.75rem;
+  --radius-card: 1.25rem;
+  --radius-bar: 0.25rem;
+  --radius-pill: 999px;
+
+  --shadow-float: var(--float);
+
+  --ease-settle: var(--settle);
+  --animate-tick: tick 300ms var(--settle);
+  --animate-rise: rise 320ms var(--settle) both;
 }
 
-* {
-  box-sizing: border-box;
-}
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    background-color: var(--canvas);
+    color: var(--ink);
+    font-family: var(--ui-font);
+    font-size: 1rem;
+    -webkit-font-smoothing: antialiased;
+  }
 
-html,
-body,
-#root {
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  background-color: var(--bg-canvas);
-  color: var(--text-primary);
-  font-family: var(--font-ui);
-  overflow: hidden;
-  caret-color: var(--emerald-bright);
+  button:not(:disabled),
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  ::selection {
+    background: var(--accent-fill);
+    color: var(--on-accent);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--bead);
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--field-line);
+  }
 }
 
 html.overlay-mode,
-body.overlay-mode,
-body.overlay-mode #root {
-  background: transparent !important;
-  background-color: transparent !important;
-}
-
-.font-dhikr {
-  font-family: var(--font-dhikr);
-}
-
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
-/* Custom sleek dark scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
+html.overlay-mode body,
+html.overlay-mode #root {
   background: transparent;
 }
 
-::-webkit-scrollbar-thumb {
-  background: rgba(156, 179, 170, 0.22);
-  border-radius: 999px;
+@utility hud-glass {
+  background-color: color-mix(in srgb, var(--hud) calc(var(--hud-opacity) * 100%), transparent);
+  backdrop-filter: blur(12px);
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(156, 179, 170, 0.38);
-}
-
-/* Accessible visible focus rings */
-:focus-visible {
-  outline: 2px solid var(--emerald-bright);
-  outline-offset: 2px;
-}
-
-/* Range input theming */
-input[type="range"] {
-  accent-color: var(--emerald-primary);
-}
-
-@keyframes sanctuaryRipple {
-  0% {
-    transform: scale(0.92);
-    opacity: 0.72;
-  }
-  75% {
-    transform: scale(1.26);
-    opacity: 0;
-  }
-  100% {
-    transform: scale(1.26);
-    opacity: 0;
-  }
-}
-
-.animate-sanctuary-ripple {
-  animation: sanctuaryRipple 680ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes countPulse {
+@keyframes tick {
   0% {
     transform: scale(1);
   }
-  38% {
-    transform: scale(1.13);
+  35% {
+    transform: scale(1.07);
   }
   100% {
     transform: scale(1);
   }
 }
 
-.animate-count-pulse {
-  animation: countPulse 260ms cubic-bezier(0.16, 1, 0.3, 1);
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-sanctuary-ripple,
-  .animate-count-pulse {
-    animation: none !important;
+  *,
+  ::before,
+  ::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
   }
 }

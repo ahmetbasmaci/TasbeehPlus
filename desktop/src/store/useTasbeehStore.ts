@@ -11,7 +11,14 @@ import type {
   PipelineStatus,
   RecognitionEvent,
   ReminderPayload,
+  WirdProgress,
 } from '../types/models';
+
+export interface Notice {
+  id: number;
+  text: string;
+  undo?: () => Promise<void>;
+}
 
 interface TasbeehState {
   snapshot: DashboardSnapshot | null;
@@ -19,17 +26,15 @@ interface TasbeehState {
   settings: AppSettings | null;
   microphones: AudioDeviceInfo[];
   audioLevel: number;
-  lastPulseId: number;
-  lastHighlightedDhikrId: number | null;
+  /** The dhikr shown in the middle: the last one counted, or the one the user picked. */
+  focusDhikrId: number | null;
   liveFeed: RecognitionEvent[];
   reportedClipIds: number[];
-  feedbackNotice: string | null;
+  notice: Notice | null;
   celebration: CelebrationPayload | null;
   reminder: ReminderPayload | null;
   enrollProgress: number;
   isEnrolling: boolean;
-  enrollingDhikrId: number | null;
-  dhikrEnrollProgress: number;
   errorMessage: string | null;
 
   hydrate: () => Promise<void>;
@@ -40,7 +45,12 @@ interface TasbeehState {
   setSettings: (settings: AppSettings) => void;
   pushRecognition: (ev: RecognitionEvent) => void;
   setEnrollProgress: (progress: number) => void;
-  setDhikrEnrollProgress: (payload: { dhikrId: number; progress: number }) => void;
+  setSnapshot: (snapshot: DashboardSnapshot) => void;
+  setFocus: (dhikrId: number) => void;
+  showNotice: (text: string, undo?: () => Promise<void>) => void;
+  dismissNotice: () => void;
+  dismissError: () => void;
+  undoLast: (dhikrId: number) => Promise<void>;
   triggerCelebration: (payload: CelebrationPayload) => void;
   dismissCelebration: () => void;
   showReminder: (payload: ReminderPayload) => void;
@@ -49,7 +59,7 @@ interface TasbeehState {
   stopListening: () => Promise<void>;
   incrementManual: (dhikrId: number) => Promise<void>;
   createWird: (phrase: string, dailyTarget: number, targetDays: number, celebrationEnabled: boolean) => Promise<void>;
-  deleteWird: (goalId: number) => Promise<void>;
+  deleteWird: (wird: WirdProgress) => Promise<void>;
   saveSettings: (next: AppSettings) => Promise<void>;
   updateHudSettings: (hud: HudSettings) => Promise<void>;
   toggleHud: () => Promise<void>;
@@ -57,8 +67,6 @@ interface TasbeehState {
   clearVoiceProfile: () => Promise<void>;
   reportFalsePositive: (clipId: number) => Promise<void>;
   reportMissedDhikr: (clipId: number, dhikrId: number) => Promise<void>;
-  enrollDhikrPrototype: (dhikrId: number) => Promise<void>;
-  clearDhikrPrototype: (dhikrId: number) => Promise<void>;
 }
 
 const DEFAULT_STATUS: PipelineStatus = {
@@ -69,7 +77,7 @@ const DEFAULT_STATUS: PipelineStatus = {
   activeEngine: 'fastconformer',
   executionProvider: 'cpu',
   lastLatencyMs: 0,
-  statusMessage: APP_STRINGS.status.initializing,
+  statusMessage: APP_STRINGS.status.loading,
 };
 
 export const useTasbeehStore = create<TasbeehState>((set, get) => ({
@@ -78,17 +86,14 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
   settings: null,
   microphones: [],
   audioLevel: 0,
-  lastPulseId: 0,
-  lastHighlightedDhikrId: null,
+  focusDhikrId: null,
   liveFeed: [],
   reportedClipIds: [],
-  feedbackNotice: null,
+  notice: null,
   celebration: null,
   reminder: null,
   enrollProgress: 0,
   isEnrolling: false,
-  enrollingDhikrId: null,
-  dhikrEnrollProgress: 0,
   errorMessage: null,
 
   hydrate: async () => {
@@ -141,8 +146,7 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
       const nextFeed = [ev, ...state.liveFeed].slice(0, UI_LIMITS.MAX_LIVE_FEED_ITEMS);
       return {
         liveFeed: nextFeed,
-        lastPulseId: hasHits ? state.lastPulseId + 1 : state.lastPulseId,
-        lastHighlightedDhikrId: hasHits ? ev.hits[0].dhikrId : state.lastHighlightedDhikrId,
+        focusDhikrId: hasHits ? ev.hits[0].dhikrId : state.focusDhikrId,
         status: {
           ...state.status,
           lastLatencyMs: ev.latencyMs,
@@ -156,10 +160,23 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
 
   setEnrollProgress: (enrollProgress) => set({ enrollProgress }),
 
-  setDhikrEnrollProgress: ({ dhikrId, progress }) =>
-    set((state) =>
-      state.enrollingDhikrId === dhikrId ? { dhikrEnrollProgress: progress } : state,
-    ),
+  setSnapshot: (snapshot) => set({ snapshot }),
+  setFocus: (focusDhikrId) => set({ focusDhikrId }),
+  showNotice: (text, undo) => set({ notice: { id: Date.now(), text, undo } }),
+  dismissNotice: () => set({ notice: null }),
+  dismissError: () => set({ errorMessage: null }),
+
+  undoLast: async (dhikrId) => {
+    try {
+      const { dhikrName, count, snapshot } = await tauriBridge.undoLastCount(dhikrId);
+      set({ snapshot });
+      get().showNotice(
+        dhikrName ? APP_STRINGS.today.undone(count, dhikrName) : APP_STRINGS.today.nothingToUndo,
+      );
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
 
   triggerCelebration: (celebration) => set({ celebration }),
   dismissCelebration: () => set({ celebration: null }),
@@ -196,11 +213,7 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
   incrementManual: async (dhikrId) => {
     try {
       const snapshot = await tauriBridge.incrementDhikrManual(dhikrId);
-      set((state) => ({
-        snapshot,
-        lastPulseId: state.lastPulseId + 1,
-        lastHighlightedDhikrId: dhikrId,
-      }));
+      set({ snapshot, focusDhikrId: dhikrId });
     } catch (err) {
       set({ errorMessage: String(err) });
     }
@@ -216,9 +229,11 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
     set({ snapshot });
   },
 
-  deleteWird: async (goalId) => {
-    const snapshot = await tauriBridge.deleteWirdGoal(goalId);
-    set({ snapshot });
+  deleteWird: async (wird) => {
+    set({ snapshot: await tauriBridge.deleteWirdGoal(wird.goalId) });
+    get().showNotice(APP_STRINGS.wird.removed(wird.dhikrName), async () => {
+      set({ snapshot: await tauriBridge.restoreWirdGoal(wird.goalId), notice: null });
+    });
   },
 
   saveSettings: async (next) => {
@@ -264,7 +279,7 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
       set((state) => ({
         snapshot: res.snapshot,
         reportedClipIds: [...state.reportedClipIds, clipId],
-        feedbackNotice: `${APP_STRINGS.sanctuary.feedbackSavedPrefix} ${res.totalFeedbackClips}`,
+        notice: { id: Date.now(), text: APP_STRINGS.today.corrected },
         errorMessage: null,
       }));
     } catch (err) {
@@ -278,33 +293,10 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
       set((state) => ({
         snapshot: res.snapshot,
         reportedClipIds: [...state.reportedClipIds, clipId],
-        lastPulseId: state.lastPulseId + 1,
-        lastHighlightedDhikrId: dhikrId,
-        feedbackNotice: `${APP_STRINGS.sanctuary.feedbackSavedPrefix} ${res.totalFeedbackClips}`,
+        focusDhikrId: dhikrId,
+        notice: { id: Date.now(), text: APP_STRINGS.today.corrected },
         errorMessage: null,
       }));
-    } catch (err) {
-      set({ errorMessage: String(err) });
-    }
-  },
-
-  enrollDhikrPrototype: async (dhikrId) => {
-    set({ enrollingDhikrId: dhikrId, dhikrEnrollProgress: 0, errorMessage: null });
-    try {
-      const snapshot = await tauriBridge.enrollDhikrPrototype(
-        dhikrId,
-        UI_LIMITS.DHIKR_PROTOTYPE_ENROLL_SECONDS,
-      );
-      set({ snapshot, enrollingDhikrId: null, dhikrEnrollProgress: 1, errorMessage: null });
-    } catch (err) {
-      set({ enrollingDhikrId: null, dhikrEnrollProgress: 0, errorMessage: String(err) });
-    }
-  },
-
-  clearDhikrPrototype: async (dhikrId) => {
-    try {
-      const snapshot = await tauriBridge.clearDhikrPrototype(dhikrId);
-      set({ snapshot, errorMessage: null });
     } catch (err) {
       set({ errorMessage: String(err) });
     }

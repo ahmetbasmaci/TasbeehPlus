@@ -1,3 +1,4 @@
+pub mod catalog;
 pub mod matcher;
 
 use serde::{Deserialize, Serialize};
@@ -87,6 +88,11 @@ pub struct DhikrPeriodStat {
     pub is_custom: bool,
     pub period_count: i64,
     pub share_percent: f64,
+    /// Counts per bucket, in the order of `StatsReport::series`.
+    pub series: Vec<i64>,
+    /// Days that reached the present daily target, out of the days the wird was active; 0 of 0 without a wird.
+    pub completed_days: i64,
+    pub goal_days: i64,
     pub all_time_count: i64,
 }
 
@@ -99,6 +105,12 @@ pub struct StatsReport {
     pub total_count: i64,
     pub series: Vec<ChartBucket>,
     pub per_dhikr: Vec<DhikrPeriodStat>,
+    /// The same length of time just before, cut at the same hour; `None` when it is not fully recorded.
+    pub previous_total: Option<i64>,
+    /// Every day of the period since the first count ever, up to today, zeros included.
+    pub days: Vec<ChartBucket>,
+    /// Counts per local hour of the day, 0 to 23.
+    pub by_hour: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +123,10 @@ pub struct DashboardSnapshot {
     pub dhikrs: Vec<DhikrSummary>,
     pub wirds: Vec<WirdProgress>,
     pub daily_history: Vec<DailyPoint>,
+    /// Consecutive days with dhikr, ending today (or yesterday, while today is still empty).
+    pub streak_days: i64,
+    /// Phrases offered when adding to the wird.
+    pub suggested_phrases: Vec<String>,
     pub has_voice_profile: bool,
 }
 
@@ -149,6 +165,8 @@ pub struct RecognitionEvent {
     pub is_partial: bool,
     pub classifier_confidence: Option<f32>,
     pub decision_source: String,
+    /// A built-in dhikr that was said but is not in the user's wird.
+    pub untracked_dhikr: Option<String>,
     pub hits: Vec<DhikrHit>,
 }
 
@@ -259,6 +277,13 @@ pub struct AppSettings {
     pub reminders_enabled: bool,
     #[serde(default = "default_reminder_priority")]
     pub reminder_priority: u8,
+    #[serde(default)]
+    pub quiet_hours_enabled: bool,
+    /// Local hours; the range may cross midnight.
+    #[serde(default = "default_quiet_start")]
+    pub quiet_hours_start: u8,
+    #[serde(default = "default_quiet_end")]
+    pub quiet_hours_end: u8,
     #[serde(default = "default_true")]
     pub celebrations_enabled: bool,
     #[serde(default = "default_true")]
@@ -290,6 +315,29 @@ fn default_fuzzy_threshold() -> f32 {
 fn default_reminder_priority() -> u8 {
     1
 }
+fn default_quiet_start() -> u8 {
+    22
+}
+fn default_quiet_end() -> u8 {
+    7
+}
+
+impl AppSettings {
+    pub fn is_quiet_at(&self, hour: u32) -> bool {
+        let (start, end) = (u32::from(self.quiet_hours_start), u32::from(self.quiet_hours_end));
+        self.quiet_hours_enabled
+            && if start <= end { (start..end).contains(&hour) } else { hour >= start || hour < end }
+    }
+}
+
+/// What "undo" removed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoResult {
+    pub dhikr_name: Option<String>,
+    pub count: i64,
+    pub snapshot: DashboardSnapshot,
+}
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -303,6 +351,9 @@ impl Default for AppSettings {
             fuzzy_match_threshold: default_fuzzy_threshold(),
             reminders_enabled: true,
             reminder_priority: default_reminder_priority(),
+            quiet_hours_enabled: false,
+            quiet_hours_start: default_quiet_start(),
+            quiet_hours_end: default_quiet_end(),
             celebrations_enabled: true,
             denoiser_enabled: true,
             minimize_to_tray: true,

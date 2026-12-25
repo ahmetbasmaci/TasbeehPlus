@@ -126,6 +126,12 @@ def main() -> None:
     for key in ("astaghfirullah", "subhanallah"):
         save(f"long_{key}", "long_33", [(fast[(by_key[key], 1.3)], key)] * 33)
 
+    # A well-known dhikr that is not being tracked must count nothing. Run with a --wird without hawqala.
+    for row in val:
+        if row["dhikr_key"] == "hawqala":
+            audio, _ = librosa.effects.trim(load(ROOT / row["audio"]), top_db=30)
+            save(f"untracked_{Path(row['audio']).stem}", "untracked_dhikr", [(audio, None)] * 3, gap=0.3)
+
     # Kept at the original 48 kHz so the app's resampler is exercised too.
     raw_dir = ROOT / "training/raw_audio"
     for stem, total in [*REAL_TOTALS.items(), (REAL_SPEECH, None)]:

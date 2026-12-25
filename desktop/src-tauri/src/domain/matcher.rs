@@ -263,6 +263,8 @@ fn semantic_meaning_aliases(dhikr_key: &str) -> &'static [&'static str] {
             "لا اله الا الله محمد رسول الله",
             "لا اله الا انت سبحانك",
             "لا اله غيرك",
+            // Fast repetition swallows the opening "لا".
+            "اله الا الله",
         ],
         "subhanallah" => &[
             "سبحان الله",
@@ -270,6 +272,11 @@ fn semantic_meaning_aliases(dhikr_key: &str) -> &'static [&'static str] {
             "سبحان الله العظيم",
             "سبحان ربي العظيم",
             "سبحان ربي الاعلى",
+        ],
+        "subhanallah_wabihamdihi" => &[
+            "سبحان الله وبحمده",
+            "سبحان الله وبحمده سبحان الله العظيم",
+            "سبحان الله العظيم وبحمده",
         ],
         "alhamdulillah" => &[
             "الحمد لله",
@@ -301,6 +308,72 @@ fn semantic_meaning_aliases(dhikr_key: &str) -> &'static [&'static str] {
         ],
         _ => &[],
     }
+}
+
+const BUILT_IN_KEYS: &[&str] = &[
+    "astaghfirullah",
+    "la_ilaha_illa_allah",
+    "subhanallah",
+    "alhamdulillah",
+    "allahuakbar",
+    "salat_ala_nabi",
+    "hawqala",
+];
+
+/// Well-known adhkar the user is not tracking. They compete with the tracked ones, so that saying
+/// "لا حول ولا قوة إلا بالله" is not credited to its nearest tracked neighbour "لا إله إلا الله".
+/// Phrases that overlap a tracked one are left out: they are part of it, not a rival.
+pub fn untracked_adhkar(active_dhikrs: &[DhikrItem]) -> Vec<String> {
+    let active: Vec<&DhikrItem> = active_dhikrs.iter().filter(|d| d.is_enabled).collect();
+    let padded = |phrase: &str| format!(" {} ", normalize_arabic(phrase));
+    let tracked: Vec<String> = active
+        .iter()
+        .flat_map(|d| {
+            std::iter::once(d.canonical_phrase.as_str())
+                .chain(d.aliases.iter().map(String::as_str))
+                .chain(semantic_meaning_aliases(&d.key).iter().copied())
+        })
+        .map(padded)
+        .collect();
+    let mut out: Vec<String> = BUILT_IN_KEYS
+        .iter()
+        .filter(|key| !active.iter().any(|d| d.key == **key))
+        .flat_map(|key| semantic_meaning_aliases(key).iter().copied())
+        // What is left of it when its first words are lost.
+        .chain(std::iter::once("ولا قوة الا بالله"))
+        .map(padded)
+        .filter(|p| !tracked.iter().any(|t| t.contains(p.as_str()) || p.contains(t.as_str())))
+        .map(|p| p.trim().to_string())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The built-in dhikr said in `transcript` that the user is not tracking, so it can be offered.
+pub fn find_untracked_dhikr(transcript: &str, active_dhikrs: &[DhikrItem]) -> Option<String> {
+    let rivals: Vec<DhikrItem> = super::catalog::DAILY_DHIKRS
+        .iter()
+        .filter(|core| {
+            let phrase = normalize_arabic(core.phrase);
+            !active_dhikrs
+                .iter()
+                .any(|d| d.key == core.key || normalize_arabic(&d.canonical_phrase) == phrase)
+        })
+        .enumerate()
+        .map(|(i, core)| DhikrItem {
+            id: i as i64,
+            key: core.key.into(),
+            display_name: core.phrase.into(),
+            canonical_phrase: core.phrase.into(),
+            aliases: core.aliases.iter().map(|a| a.to_string()).collect(),
+            is_custom: false,
+            is_enabled: true,
+            created_at_utc: String::new(),
+        })
+        .collect();
+    let hit = match_dhikrs(transcript, &rivals, 0.80).into_iter().next()?;
+    Some(hit.display_name)
 }
 
 /// Casual everyday conversational expressions containing "الله" that must NEVER
@@ -361,7 +434,8 @@ pub fn is_pure_casual_filler_transcript(raw_transcript: &str, active_dhikrs: &[D
 }
 
 struct CompiledPattern<'a> {
-    dhikr: &'a DhikrItem,
+    /// `None` for an untracked phrase: it claims its words but counts nothing.
+    dhikr: Option<&'a DhikrItem>,
     normalized: String,
     skeleton: String,
     tokens: Vec<String>,
@@ -439,6 +513,17 @@ fn timed_tokens(words: &[TimedWord], active_dhikrs: &[DhikrItem]) -> Vec<TimedWo
     out
 }
 
+fn compile_pattern(dhikr: Option<&DhikrItem>, normalized: String) -> CompiledPattern<'_> {
+    let tokens: Vec<String> = normalized.split_whitespace().map(ToOwned::to_owned).collect();
+    CompiledPattern {
+        dhikr,
+        skeleton: consonant_skeleton(&normalized),
+        is_single_word_root: tokens.len() == 1,
+        normalized,
+        tokens,
+    }
+}
+
 /// Small price per span, so one full phrase beats the same words split into two shorter ones.
 const SPAN_COST: f32 = 0.15;
 
@@ -454,6 +539,13 @@ pub fn match_dhikr_spans(
         return Vec::new();
     }
     let input_tokens: Vec<String> = timed.iter().map(|w| w.text.clone()).collect();
+
+    // "سبحان الله وبحمده" is an alias of "سبحان الله" until it is tracked on its own.
+    let canonical: Vec<(i64, String)> = active_dhikrs
+        .iter()
+        .filter(|d| d.is_enabled)
+        .map(|d| (d.id, normalize_arabic(&d.canonical_phrase)))
+        .collect();
 
     let mut patterns: Vec<CompiledPattern<'_>> = Vec::new();
     for item in active_dhikrs.iter().filter(|d| d.is_enabled) {
@@ -475,21 +567,15 @@ pub fn match_dhikr_spans(
             }
         }
 
-        for norm in seen {
-            let tokens: Vec<String> = norm.split_whitespace().map(ToOwned::to_owned).collect();
-            if !tokens.is_empty() {
-                let is_single_word_root = tokens.len() == 1;
-                let skeleton = consonant_skeleton(&norm);
-                patterns.push(CompiledPattern {
-                    dhikr: item,
-                    normalized: norm,
-                    skeleton,
-                    tokens,
-                    is_single_word_root,
-                });
-            }
-        }
+        seen.retain(|p| !canonical.iter().any(|(id, c)| *id != item.id && c == p));
+        patterns.extend(seen.into_iter().map(|norm| compile_pattern(Some(item), norm)));
     }
+    // After the tracked ones, so a tie goes to what the user tracks.
+    patterns.extend(
+        untracked_adhkar(active_dhikrs)
+            .into_iter()
+            .map(|norm| compile_pattern(None, norm)),
+    );
 
     let max_pattern_len = patterns.iter().map(|p| p.tokens.len()).max().unwrap_or(0);
 
@@ -542,7 +628,10 @@ pub fn match_dhikr_spans(
             i += 1;
             continue;
         };
-        let dhikr = patterns[p_idx].dhikr;
+        let Some(dhikr) = patterns[p_idx].dhikr else {
+            i += win_len;
+            continue;
+        };
         spans.push((
             i,
             DhikrSpan {
@@ -580,13 +669,52 @@ fn mark_extendable(
                 continue;
             }
             for (start, span) in spans.iter_mut() {
-                if *start >= first && !(*start == first && span.dhikr_id == pattern.dhikr.id) {
+                if *start >= first && !(*start == first && pattern.dhikr.is_some_and(|d| d.id == span.dhikr_id)) {
                     span.may_extend = true;
                 }
             }
         }
     }
 }
+
+/// Consonants exactly as written, without the letters fast speech drops or stretches.
+fn strict_consonants(text: &str) -> Vec<char> {
+    text.chars().filter(|c| !matches!(c, ' ' | 'ا' | 'و' | 'ي' | 'ء')).collect()
+}
+
+fn strict_consonant_similarity(a: &[char], b: &[char]) -> f32 {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let cost = (diagonal + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
+            diagonal = std::mem::replace(&mut row[j + 1], cost);
+        }
+    }
+    1.0 - row[b.len()] as f32 / a.len().max(b.len()).max(1) as f32
+}
+
+/// The phonetic score forgives sound-alike letters, which is right for a phrase with many different
+/// consonants. "لا إله إلا الله" is made of ل and ه only, so under it nearly any soft sentence
+/// ("إنا لله وإنا إليه") looks close. The fewer clues a phrase offers, the more of them must be there.
+fn has_required_consonants(window: &str, pattern: &str) -> bool {
+    let wanted = strict_consonants(pattern);
+    let distinct = wanted.iter().collect::<HashSet<_>>().len();
+    let lone_word = !pattern.contains(' ') && !window.contains(' ');
+    let required = match (distinct, pattern.contains(' ')) {
+        (..=2, _) => STRICT_FEW_CLUES,
+        (_, true) => STRICT_MANY_CLUES,
+        // Fast "أستغفر" arrives glued to its neighbours; only a word on its own can be judged.
+        (_, false) if lone_word => STRICT_LONE_WORD,
+        _ => 0.0,
+    };
+    strict_consonant_similarity(&strict_consonants(window), &wanted) >= required
+}
+
+const STRICT_FEW_CLUES: f32 = 0.80;
+const STRICT_MANY_CLUES: f32 = 0.62;
+const STRICT_LONE_WORD: f32 = 0.60;
 
 fn compute_hybrid_similarity(
     window_text: &str,
@@ -614,6 +742,10 @@ fn compute_hybrid_similarity(
     } else {
         clean_window
     };
+
+    if !has_required_consonants(clean_window, pattern_text) {
+        return 0.0;
+    }
 
     let phonetic_sim = weighted_phonetic_similarity(clean_window, pattern_text);
     let win_skeleton = consonant_skeleton(clean_window);
@@ -824,6 +956,82 @@ mod tests {
         assert!(open[0].may_extend);
         let settled = match_dhikr_spans(&words("سبحان الله سبحان الله"), &dhikrs, 0.76);
         assert_eq!(settled.iter().map(|s| s.may_extend).collect::<Vec<_>>(), vec![false, true]);
+    }
+
+    #[test]
+    fn untracked_dhikr_is_not_credited_to_a_similar_tracked_one() {
+        // "لا حول ولا قوة إلا بالله" is not in the list; texts are from the user's live session.
+        let mut dhikrs = sample_dhikrs();
+        let tahlil = |text: &str, dhikrs: &[DhikrItem]| {
+            let hits = match_dhikrs(text, dhikrs, 0.76);
+            hits.iter().map(|h| h.count).sum::<i64>()
+        };
+        for text in [
+            "لا حول ولا قوة إلا بالله",
+            "ولا حول ولا قوة إلا بالله",
+            "نعمقول لا حول ولا قوة إلا بالله",
+            "ما شاء الله نروح لا حول ولا قوة إلا بالله",
+            "لا حول ولا قوة إلا بالله العلي العظيم",
+            "لا حول ولا قوة إلا بالله لا حول ولا قوة إلا بالله",
+            "حول ولا قوة إلا بالله",
+            "ولا قوة إلا بالله",
+        ] {
+            assert_eq!(tahlil(text, &dhikrs), 0, "{text}");
+        }
+        assert_eq!(tahlil("قول لا حول ولا قوة إلا بالله واد لا إله إلا الله", &dhikrs), 1);
+        assert_eq!(tahlil(&"لا إله إلا الله ".repeat(5), &dhikrs), 5);
+
+        // Once tracked, it counts as itself.
+        dhikrs.push(DhikrItem {
+            id: 8,
+            key: "hawqala".into(),
+            display_name: "لا حول ولا قوة إلا بالله".into(),
+            canonical_phrase: "لا حول ولا قوة إلا بالله".into(),
+            ..dhikrs[0].clone()
+        });
+        let hits = match_dhikrs(&"لا حول ولا قوة إلا بالله ".repeat(3), &dhikrs, 0.76);
+        assert_eq!(hits.iter().map(|h| (h.dhikr_id, h.count)).collect::<Vec<_>>(), vec![(8, 3)]);
+    }
+
+    #[test]
+    fn soft_sentences_are_not_taken_for_tahlil() {
+        let dhikrs = sample_dhikrs();
+        for text in [
+            "إنا لله وإنا إليه راجعون",
+            "إنا لله إن إليه راجعون",
+            "حسبي الله ونعم الوكيل",
+            "لا والله العظيم",
+            "الأمر كله لله",
+            "إلى الله المشتكى",
+            "هو الله أحد الله الصمد",
+            "أهلا وسهلا والله",
+        ] {
+            let hits = match_dhikrs(text, &dhikrs, 0.76);
+            assert!(hits.is_empty(), "{text}: {hits:?}");
+        }
+        let hits = match_dhikrs(&"إله إلا الله ".repeat(4), &dhikrs, 0.76);
+        assert_eq!(hits[0].count, 4, "swallowed opening word");
+    }
+
+    #[test]
+    fn untracked_built_in_dhikr_is_offered_by_name() {
+        let dhikrs = sample_dhikrs();
+        let offer = |text: &str| find_untracked_dhikr(text, &dhikrs);
+        assert_eq!(offer("لا حول ولا قوة إلا بالله").as_deref(), Some("لا حول ولا قوة إلا بالله"));
+        assert_eq!(offer("لا إله إلا الله"), None, "already tracked");
+        assert_eq!(offer("إنا لله وإنا إليه راجعون"), None);
+        assert_eq!(offer("والله ما بعرف إن شاء الله بكرا"), None);
+    }
+
+    #[test]
+    fn untracked_parts_do_not_break_a_longer_tracked_phrase() {
+        let long = "سبحان الله وبحمده سبحان الله العظيم";
+        let mut dhikrs = sample_dhikrs()[..1].to_vec();
+        dhikrs[0].key = "custom_1".into();
+        dhikrs[0].canonical_phrase = long.into();
+        dhikrs[0].aliases.clear();
+        let hits = match_dhikrs(&format!("{long} {long}"), &dhikrs, 0.76);
+        assert_eq!(hits[0].count, 2);
     }
 
     #[test]

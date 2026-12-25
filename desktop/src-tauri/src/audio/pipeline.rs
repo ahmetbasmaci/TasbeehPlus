@@ -19,9 +19,9 @@ use crate::ai::engine::{compute_rms, l2_normalize_in_place, AiEngine, SharedWhis
 use crate::audio::listener::{ListenContext, Recognition, TasbeehListener};
 use crate::audio::resample::StreamResampler;
 use crate::config::AppPaths;
-use crate::domain::matcher::{is_pure_casual_filler_transcript, match_dhikrs};
+use crate::domain::matcher::{find_untracked_dhikr, is_pure_casual_filler_transcript, match_dhikrs};
 use crate::domain::{
-    AppSettings, AudioDeviceInfo, DashboardSnapshot, DhikrHit, DhikrItem, FeedbackReportResult,
+    AppSettings, AudioDeviceInfo, DhikrHit, DhikrItem, FeedbackReportResult,
     PipelineStatus, RecognitionEvent, UserVoiceProfile,
 };
 use crate::storage::db::Database;
@@ -592,20 +592,6 @@ impl AudioPipeline {
         })
     }
 
-    // Legacy IPC compatibility: FastConformer-CTC is natively open-vocabulary for all custom Wirds!
-    pub fn enroll_dhikr_prototype(
-        &self,
-        _dhikr_id: i64,
-        _duration_secs: u64,
-    ) -> Result<DashboardSnapshot> {
-        self.db.get_dashboard_snapshot()
-    }
-
-    pub fn clear_dhikr_prototype(&self, dhikr_id: i64) -> Result<DashboardSnapshot> {
-        self.db.clear_dhikr_prototype(dhikr_id)?;
-        self.db.get_dashboard_snapshot()
-    }
-
     fn emit_status(&self, status: &PipelineStatus) {
         let _ = self.app.emit("tasbeeh://pipeline-status", status);
     }
@@ -793,6 +779,12 @@ impl Reporter {
             });
         }
 
+        let untracked_dhikr = if result.hits.is_empty() && result.speaker_accepted {
+            let active = self.shared.lock().active_dhikrs.clone();
+            find_untracked_dhikr(&result.transcript, &active)
+        } else {
+            None
+        };
         let event = RecognitionEvent {
             clip_id: Some(clip_id),
             timestamp: Local::now().format("%H:%M:%S").to_string(),
@@ -804,6 +796,7 @@ impl Reporter {
             is_partial: false,
             classifier_confidence: Some(result.confidence),
             decision_source: result.decision.to_string(),
+            untracked_dhikr,
             hits: result.hits,
         };
         let _ = self.app.emit("tasbeeh://speech-processed", &event);

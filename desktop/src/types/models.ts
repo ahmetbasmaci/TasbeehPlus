@@ -53,6 +53,9 @@ export interface DhikrPeriodStat {
   isCustom: boolean;
   periodCount: number;
   sharePercent: number;
+  series: number[];
+  completedDays: number;
+  goalDays: number;
   allTimeCount: number;
 }
 
@@ -63,6 +66,9 @@ export interface StatsReport {
   totalCount: number;
   series: ChartBucket[];
   perDhikr: DhikrPeriodStat[];
+  previousTotal: number | null;
+  days: ChartBucket[];
+  byHour: number[];
 }
 
 export interface DashboardSnapshot {
@@ -73,6 +79,8 @@ export interface DashboardSnapshot {
   dhikrs: DhikrSummary[];
   wirds: WirdProgress[];
   dailyHistory: DailyPoint[];
+  streakDays: number;
+  suggestedPhrases: string[];
   hasVoiceProfile: boolean;
 }
 
@@ -105,6 +113,8 @@ export interface RecognitionEvent {
   isPartial: boolean;
   classifierConfidence: number | null;
   decisionSource: string;
+  /** A known dhikr that was said but is not in the user's wird. */
+  untrackedDhikr: string | null;
   hits: DhikrHit[];
 }
 
@@ -151,6 +161,9 @@ export interface AppSettings {
   fuzzyMatchThreshold: number;
   remindersEnabled: boolean;
   reminderPriority: number;
+  quietHoursEnabled: boolean;
+  quietHoursStart: number;
+  quietHoursEnd: number;
   celebrationsEnabled: boolean;
   denoiserEnabled: boolean;
   minimizeToTray: boolean;
@@ -171,4 +184,10 @@ export interface ReminderPayload {
   dailyTarget: number | null;
   remaining: number | null;
   allWirdsDone: boolean;
+}
+
+export interface UndoResult {
+  dhikrName: string | null;
+  count: number;
+  snapshot: DashboardSnapshot;
 }

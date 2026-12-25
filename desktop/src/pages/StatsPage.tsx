@@ -1,254 +1,167 @@
 import { useEffect, useState } from 'react';
-import { Calendar } from 'lucide-react';
+import { BarChart3 } from 'lucide-react';
+import {
+  BarChart,
+  Card,
+  DataTable,
+  DayCalendar,
+  EmptyState,
+  GrowthChart,
+  PageHeader,
+  Segmented,
+  StatTile,
+  TextField,
+  TrendBars,
+} from '../components/ui';
 import { APP_STRINGS } from '../constants/strings';
 import { tauriBridge } from '../services/tauriBridge';
 import { useTasbeehStore } from '../store/useTasbeehStore';
-import type { StatsPeriod, StatsReport } from '../types/models';
+import type { ChartBucket, StatsPeriod, StatsReport } from '../types/models';
 
-const PERIOD_OPTIONS: { id: StatsPeriod; label: string }[] = [
-  { id: 'today', label: APP_STRINGS.stats.periodToday },
-  { id: 'week', label: APP_STRINGS.stats.periodWeek },
-  { id: 'month', label: APP_STRINGS.stats.periodMonth },
-  { id: 'year', label: APP_STRINGS.stats.periodYear },
-  { id: 'custom', label: APP_STRINGS.stats.periodCustom },
+const text = APP_STRINGS.stats;
+const PERIODS: { value: StatsPeriod; label: string }[] = [
+  { value: 'today', label: text.periodToday },
+  { value: 'week', label: text.periodWeek },
+  { value: 'month', label: text.periodMonth },
+  { value: 'year', label: text.periodYear },
+  { value: 'custom', label: text.periodCustom },
 ];
 
-function formatLocalIsoDate(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+function localDate(daysAgo: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+}
+
+type Shape = 'bars' | 'growth' | 'calendar';
+
+const weekday = (key: string) => new Date(`${key}T12:00`).getDay();
+const highest = (buckets: ChartBucket[]) => buckets.reduce((best, b) => (b.count > best.count ? b : best));
+
+function versus({ totalCount, previousTotal }: StatsReport, day: boolean): string | undefined {
+  if (!previousTotal) return undefined;
+  const percent = Math.round((totalCount / previousTotal - 1) * 100);
+  if (percent === 0) return text.versusSame(day);
+  return percent > 0 ? text.versusMore(percent, day) : text.versusLess(-percent, day);
+}
+
+function weekdayAverages(days: ChartBucket[]): ChartBucket[] {
+  // Saturday first, as in the calendar.
+  return [6, 0, 1, 2, 3, 4, 5].map((day) => {
+    const same = days.filter((d) => weekday(d.key) === day);
+    const sum = same.reduce((total, d) => total + d.count, 0);
+    return { key: String(day), label: text.weekdays[day], count: Math.round(sum / Math.max(1, same.length)) };
+  });
 }
 
 export function StatsPage() {
-  const { snapshot } = useTasbeehStore();
+  const snapshot = useTasbeehStore((s) => s.snapshot);
   const [period, setPeriod] = useState<StatsPeriod>('week');
-  const [startDate, setStartDate] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 6);
-    return formatLocalIsoDate(d);
-  });
-  const [endDate, setEndDate] = useState<string>(() => formatLocalIsoDate(new Date()));
+  const [shape, setShape] = useState<Shape>('bars');
+  const [from, setFrom] = useState(() => localDate(6));
+  const [to, setTo] = useState(() => localDate(0));
   const [report, setReport] = useState<StatsReport | null>(null);
-  const [loading, setLoading] = useState(false);
+  const custom = period === 'custom';
 
-  // Re-fetch stats whenever period, custom date range, or live todayTotal changes!
   useEffect(() => {
-    let active = true;
-    setLoading(true);
+    let current = true;
     tauriBridge
-      .getStatsReport(
-        period,
-        period === 'custom' ? startDate : null,
-        period === 'custom' ? endDate : null,
-      )
-      .then((res) => {
-        if (active) setReport(res);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+      .getStatsReport(period, custom ? from : null, custom ? to : null)
+      .then((next) => current && setReport(next))
+      .catch((err) => useTasbeehStore.setState({ errorMessage: String(err) }));
     return () => {
-      active = false;
+      current = false;
     };
-  }, [period, startDate, endDate, snapshot?.todayTotal]);
+  }, [period, custom, from, to, snapshot?.todayTotal]);
 
-  const series = report?.series ?? [];
-  const perDhikr = report?.perDhikr ?? [];
-  const maxVal = Math.max(1, ...series.map((b) => b.count));
-
-  // Keep labels clean when there are 24–30 bars by showing every 2nd/3rd label
-  const labelStride = series.length > 20 ? 3 : series.length > 12 ? 2 : 1;
+  if (!snapshot || !report) return null;
+  const { series, days, totalCount } = report;
+  const oneDay = report.startDate === report.endDate;
+  const isToday = oneDay && report.startDate === localDate(0);
+  const hasCalendar = series.length >= 14 && series[0].key.length === 10;
+  const shown = shape === 'calendar' && !hasCalendar ? 'bars' : shape;
+  const best = totalCount > 0 ? highest(oneDay ? series : days) : null;
+  const shapes: { value: Shape; label: string }[] = [
+    { value: 'bars', label: text.shapeBars },
+    { value: 'growth', label: text.shapeGrowth },
+  ];
+  if (hasCalendar) shapes.push({ value: 'calendar', label: text.shapeCalendar });
 
   return (
-    <div className="space-y-6">
-      {/* Period Selector & Custom Date Range Bar */}
-      <section className="p-5 rounded-2xl bg-[#10171c] border border-white/[0.08] space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div
-            role="tablist"
-            aria-label="فترة الإحصائيات"
-            className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-[#090d10] border border-white/[0.07]"
-          >
-            {PERIOD_OPTIONS.map((opt) => {
-              const active = period === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setPeriod(opt.id)}
-                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-emerald-600 text-white'
-                      : 'text-[#9cb3aa] hover:text-[#ecf3f0] hover:bg-[#162026]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-4 text-xs tabular-nums">
-            <div>
-              <span className="text-[#9cb3aa]">{APP_STRINGS.stats.periodTotalLabel}: </span>
-              <strong className="text-lg font-bold text-emerald-400">
-                {report?.totalCount ?? 0}
-              </strong>
+    <>
+      <PageHeader title={text.title} />
+      <div className="flex flex-wrap items-end gap-4">
+        <Segmented label={text.period} value={period} options={PERIODS} onChange={setPeriod} />
+        {custom && (
+          <>
+            <TextField label={text.from} type="date" value={from} max={to} onChange={(e) => e.target.value && setFrom(e.target.value)} />
+            <TextField label={text.to} type="date" value={to} min={from} max={localDate(0)} onChange={(e) => e.target.value && setTo(e.target.value)} />
+          </>
+        )}
+      </div>
+      <div className={oneDay ? 'grid grid-cols-2 gap-4 lg:grid-cols-4' : 'grid grid-cols-2 gap-4 lg:grid-cols-3'}>
+        <StatTile label={text.total} value={totalCount} note={versus(report, isToday)} />
+        {!oneDay && <StatTile label={text.average} value={Math.round(totalCount / Math.max(1, days.length))} />}
+        <StatTile
+          label={oneDay ? text.bestHour : text.bestDay}
+          value={best?.count ?? 0}
+          note={best ? (oneDay ? best.label : `${text.weekdays[weekday(best.key)]} ${best.label}`) : undefined}
+        />
+        {!oneDay && <StatTile label={text.countedDays} value={days.filter((d) => d.count > 0).length} unit={text.ofDays(days.length)} />}
+        <StatTile label={text.streak} value={snapshot.streakDays} unit={text.streakUnit} />
+        <StatTile label={text.allTime} value={snapshot.allTimeTotal} />
+      </div>
+      {totalCount === 0 ? (
+        <Card title={text.chartTitle}>
+          <EmptyState icon={BarChart3} text={text.chartEmpty} />
+        </Card>
+      ) : (
+        <>
+          <Card title={text.chartTitle} hint={text.chartTotal(totalCount)}>
+            <div className="mb-4">
+              <Segmented label={text.shape} value={shown} options={shapes} onChange={setShape} />
             </div>
-            {report && (
-              <span className="text-[#9cb3aa] hidden sm:inline">
-                {report.startDate} — {report.endDate}
-              </span>
+            {shown === 'bars' && <BarChart label={text.chartTitle} data={series} />}
+            {shown === 'growth' && (
+              <GrowthChart label={text.chartTitle} data={isToday ? series.slice(0, new Date().getHours() + 1) : series} />
             )}
-          </div>
-        </div>
-
-        {period === 'custom' && (
-          <div className="flex flex-wrap items-end gap-4 pt-3 border-t border-white/[0.07]">
-            <label className="space-y-1.5 text-xs">
-              <span className="flex items-center gap-1.5 text-[#9cb3aa] font-medium">
-                <Calendar className="w-3.5 h-3.5 text-emerald-400" />
-                {APP_STRINGS.stats.fromDateLabel}
-              </span>
-              <input
-                type="date"
-                value={startDate}
-                max={endDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="px-3.5 py-2 rounded-xl bg-[#090d10] border border-white/[0.12] text-sm tabular-nums text-[#ecf3f0]"
+            {shown === 'calendar' && <DayCalendar label={text.chartTitle} weekdays={text.weekdays} data={series} />}
+          </Card>
+          {!oneDay && (
+            <Card title={text.hoursTitle} hint={text.hoursHint}>
+              <BarChart
+                label={text.hoursTitle}
+                data={report.byHour.map((count, h) => ({ key: String(h), label: `${String(h).padStart(2, '0')}:00`, count }))}
               />
-            </label>
-
-            <label className="space-y-1.5 text-xs">
-              <span className="flex items-center gap-1.5 text-[#9cb3aa] font-medium">
-                <Calendar className="w-3.5 h-3.5 text-emerald-400" />
-                {APP_STRINGS.stats.toDateLabel}
-              </span>
-              <input
-                type="date"
-                value={endDate}
-                min={startDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="px-3.5 py-2 rounded-xl bg-[#090d10] border border-white/[0.12] text-sm tabular-nums text-[#ecf3f0]"
-              />
-            </label>
-          </div>
-        )}
-      </section>
-
-      {/* Dynamic Activity Chart */}
-      <section className="p-6 rounded-2xl bg-[#10171c] border border-white/[0.08] space-y-5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-[#ecf3f0]">
-            {APP_STRINGS.stats.chartTitle} —{' '}
-            {PERIOD_OPTIONS.find((p) => p.id === period)?.label}
-          </h2>
-          {loading && <span className="text-xs text-[#9cb3aa]">جاري التحديث...</span>}
-        </div>
-
-        <div className="h-52 flex items-end justify-between gap-1 sm:gap-1.5 pt-4 overflow-x-auto">
-          {series.map((bucket, idx) => {
-            const barH = bucket.count === 0 ? 4 : Math.max(10, Math.round((bucket.count / maxVal) * 144));
-            const isPeak = bucket.count > 0 && bucket.count === maxVal;
-            const showLabel = idx % labelStride === 0 || idx === series.length - 1;
-
-            return (
-              <div
-                key={bucket.key}
-                title={`${bucket.label}: ${bucket.count}`}
-                className="flex-1 min-w-[14px] flex flex-col items-center gap-1.5 group"
-              >
-                <span
-                  className={`text-[11px] tabular-nums transition-opacity ${
-                    bucket.count > 0
-                      ? 'text-[#ecf3f0] opacity-80 group-hover:opacity-100'
-                      : 'text-transparent group-hover:text-[#6c857c]'
-                  }`}
-                >
-                  {bucket.count}
-                </span>
-                <div
-                  className={`w-full max-w-[26px] rounded-t-md transition-all duration-200 ${
-                    bucket.count === 0
-                      ? 'bg-white/[0.06]'
-                      : isPeak
-                        ? 'bg-[#d4a853]'
-                        : 'bg-emerald-500/80 group-hover:bg-emerald-400'
-                  }`}
-                  style={{ height: `${barH}px` }}
-                />
-                <span className="text-[10px] tabular-nums text-[#9cb3aa] h-4 whitespace-nowrap">
-                  {showLabel ? bucket.label : ''}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Dynamic Per-Dhikr Breakdown Table */}
-      <section className="p-6 rounded-2xl bg-[#10171c] border border-white/[0.08] space-y-4">
-        <h2 className="text-base font-bold text-[#ecf3f0]">{APP_STRINGS.stats.tableTitle}</h2>
-
-        {perDhikr.length === 0 ? (
-          <p className="text-xs text-[#9cb3aa] py-6 text-center">
-            {APP_STRINGS.stats.emptyPeriod}
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-right border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-white/[0.08] text-xs text-[#9cb3aa]">
-                  <th className="py-2.5 px-3 font-semibold">{APP_STRINGS.stats.colDhikr}</th>
-                  <th className="py-2.5 px-3 text-center font-semibold">
-                    {APP_STRINGS.stats.colPeriodCount}
-                  </th>
-                  <th className="py-2.5 px-3 font-semibold w-44">{APP_STRINGS.stats.colShare}</th>
-                  <th className="py-2.5 px-3 text-center font-semibold">
-                    {APP_STRINGS.stats.colAllTime}
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.06]">
-                {perDhikr.map((d) => (
-                  <tr key={d.dhikrId} className="hover:bg-[#162026]/70 transition-colors">
-                    <td className="py-3 px-3">
-                      <div className="font-dhikr text-lg font-bold text-[#ecf3f0]">
-                        {d.displayName}
-                      </div>
-                      <div className="text-xs text-[#9cb3aa]">
-                        {d.isCustom ? APP_STRINGS.stats.badgeCustom : APP_STRINGS.stats.badgeBase}
-                      </div>
-                    </td>
-                    <td className="py-3 px-3 text-center font-bold text-base tabular-nums text-emerald-400">
-                      {d.periodCount}
-                    </td>
-                    <td className="py-3 px-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex-1 h-1.5 rounded-full bg-[#090d10] overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-emerald-500 transition-all duration-300"
-                            style={{ width: `${Math.min(100, Math.round(d.sharePercent))}%` }}
-                          />
-                        </div>
-                        <span className="text-xs tabular-nums text-[#9cb3aa] w-10 text-left">
-                          {Math.round(d.sharePercent)}%
-                        </span>
-                      </div>
-                    </td>
-                    <td className="py-3 px-3 text-center font-bold tabular-nums text-[#f3c872]">
-                      {d.allTimeCount}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-    </div>
+            </Card>
+          )}
+          {days.length >= 14 && (
+            <Card title={text.weekdaysTitle} hint={text.weekdaysHint}>
+              <BarChart label={text.weekdaysTitle} data={weekdayAverages(days)} />
+            </Card>
+          )}
+        </>
+      )}
+      {report.perDhikr.length > 0 && (
+        <Card title={text.tableTitle}>
+          <DataTable
+            columns={[text.colDhikr, text.colPeriod, text.colTrend, text.colGoal, text.colAll]}
+            rows={report.perDhikr.map((d) => ({
+              key: d.dhikrId,
+              cells: [
+                <span className="font-dhikr text-dhikr font-bold">{d.displayName}</span>,
+                <span className="whitespace-nowrap">
+                  <strong>{d.periodCount.toLocaleString('en-US')}</strong>{' '}
+                  <span className="text-ink-2">({Math.round(d.sharePercent)}%)</span>
+                </span>,
+                <TrendBars label={`${d.displayName}: ${d.series.join('، ')}`} values={d.series} />,
+                d.goalDays > 0 ? text.goalDays(d.completedDays, d.goalDays) : <span className="text-ink-2">{text.noGoal}</span>,
+                d.allTimeCount.toLocaleString('en-US'),
+              ],
+            }))}
+          />
+        </Card>
+      )}
+    </>
   );
 }

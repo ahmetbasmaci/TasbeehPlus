@@ -6,6 +6,7 @@ import type {
   DashboardSnapshot,
   HudSettings,
   PipelineStatus,
+  UndoResult,
 } from '../types/models';
 
 export const tauriBridge = {
@@ -54,10 +55,9 @@ export const tauriBridge = {
       clipId,
       dhikrId,
     }),
-  enrollDhikrPrototype: (dhikrId: number, durationSecs: number) =>
-    invoke<DashboardSnapshot>('enroll_dhikr_prototype', { dhikrId, durationSecs }),
-  clearDhikrPrototype: (dhikrId: number) =>
-    invoke<DashboardSnapshot>('clear_dhikr_prototype', { dhikrId }),
+  restoreWirdGoal: (goalId: number) => invoke<DashboardSnapshot>('restore_wird_goal', { goalId }),
+  undoLastCount: (dhikrId: number | null = null) => invoke<UndoResult>('undo_last_count', { dhikrId }),
+  exportCounts: () => invoke<string>('export_counts'),
   onEvent: <T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> =>
     listen<T>(eventName, (e) => handler(e.payload)),
 };

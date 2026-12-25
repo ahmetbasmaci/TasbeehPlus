@@ -2,13 +2,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
+use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::domain::catalog::{DAILY_DHIKRS, DEFAULT_DAILY_TARGET, OTHER_DHIKRS};
 use crate::domain::matcher::normalize_arabic;
 use crate::domain::{
     AppSettings, CelebrationPayload, ChartBucket, DailyPoint, DashboardSnapshot, DhikrItem,
-    DhikrPeriodStat, DhikrPrototype, DhikrSummary, ReminderPayload, StatsReport, UserVoiceProfile,
+    DhikrPeriodStat, DhikrPrototype, DhikrSummary, ReminderPayload, StatsReport, UndoResult,
+    UserVoiceProfile,
     WirdProgress,
 };
 
@@ -113,109 +115,18 @@ impl Database {
         let now = Utc::now().to_rfc3339();
         let today = Local::now().format("%Y-%m-%d").to_string();
 
-        // All 7 built-in core Adhkar (always preserved in DB even if removed from active daily Wirds)
-        let core_dhikrs: &[(&str, &str, &str, &[&str], bool, i64)] = &[
-            (
-                "astaghfirullah",
-                "أستغفر الله وأتوب إليه",
-                "أستغفر الله وأتوب إليه",
-                &[
-                    "أستغفر الله",
-                    "استغفر الله العظيم",
-                    "أستغفر الله وأتوب إليه",
-                    "أستغفر الله العظيم وأتوب إليه",
-                ],
-                true,
-                100,
-            ),
-            (
-                "salat_ala_nabi",
-                "اللهم صل على سيدنا محمد",
-                "اللهم صل على سيدنا محمد",
-                &[
-                    "اللهم صل وسلم على نبينا محمد",
-                    "اللهم صل على سيدنا محمد وعلى آله وصحبه وسلم",
-                    "اللهم صل على محمد وعلى آله وصحبه وسلم",
-                    "صلى الله على سيدنا محمد",
-                    "صلى الله عليه وسلم",
-                    "اللهم صل على محمد",
-                ],
-                true,
-                100,
-            ),
-            (
-                "la_ilaha_illa_allah",
-                "لا إله إلا الله",
-                "لا إله إلا الله",
-                &[
-                    "لا اله الا الله وحده لا شريك له",
-                    "لا إله إلا الله محمد رسول الله",
-                ],
-                true,
-                33,
-            ),
-            (
-                "subhanallah",
-                "سبحان الله",
-                "سبحان الله",
-                &[
-                    "سبحان الله وبحمده",
-                    "سبحان الله العظيم",
-                    "سبحان الله وبحمده سبحان الله العظيم",
-                ],
-                false,
-                33,
-            ),
-            (
-                "alhamdulillah",
-                "الحمد لله",
-                "الحمد لله",
-                &[
-                    "الحمد لله رب العالمين",
-                    "الحمد لله على كل حال",
-                ],
-                false,
-                33,
-            ),
-            (
-                "allahuakbar",
-                "الله أكبر",
-                "الله أكبر",
-                &["الله اكبر كبيرا"],
-                false,
-                33,
-            ),
-            (
-                "hawqala",
-                "لا حول ولا قوة إلا بالله",
-                "لا حول ولا قوة إلا بالله",
-                &[
-                    "لا حول ولا قوة إلا بالله العلي العظيم",
-                    "لا حول ولا قوة الا بالله",
-                ],
-                false,
-                100,
-            ),
-        ];
-
-        for &(key, name, phrase, aliases, is_default_wird, target) in core_dhikrs {
-            let aliases_json = serde_json::to_string(aliases)?;
+        for (i, core) in DAILY_DHIKRS.iter().chain(OTHER_DHIKRS).enumerate() {
             conn.execute(
                 "INSERT OR IGNORE INTO dhikrs (dhikr_key, display_name, canonical_phrase, aliases_json, is_custom, is_enabled, created_at_utc)
-                 VALUES (?1, ?2, ?3, ?4, 0, 1, ?5);",
-                params![key, name, phrase, aliases_json, now],
+                 VALUES (?1, ?2, ?2, ?3, 0, 1, ?4);",
+                params![core.key, core.phrase, serde_json::to_string(core.aliases)?, now],
             )?;
-
-            if existing_count == 0 && is_default_wird {
-                let dhikr_id: i64 = conn.query_row(
-                    "SELECT id FROM dhikrs WHERE dhikr_key = ?1;",
-                    [key],
-                    |r| r.get(0),
-                )?;
+            // Only a brand-new database gets the starting wird; later it is the user's to change.
+            if existing_count == 0 && i < DAILY_DHIKRS.len() {
                 conn.execute(
                     "INSERT INTO wird_goals (dhikr_id, dhikr_name, daily_target, target_days, start_date, is_active, celebration_enabled)
-                     VALUES (?1, ?2, ?3, 0, ?4, 1, 1);",
-                    params![dhikr_id, name, target, today],
+                     SELECT id, display_name, ?2, 0, ?3, 1, 1 FROM dhikrs WHERE dhikr_key = ?1;",
+                    params![core.key, DEFAULT_DAILY_TARGET, today],
                 )?;
             }
         }
@@ -283,6 +194,9 @@ impl Database {
         speaker_sim: f32,
         celebrations_globally_enabled: bool,
     ) -> Result<Option<CelebrationPayload>> {
+        if count <= 0 {
+            return Ok(None);
+        }
         let conn = self.connect()?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
@@ -408,12 +322,20 @@ impl Database {
         let today = Local::now().format("%Y-%m-%d").to_string();
 
         // Reuse an existing built-in/custom dhikr if the normalized Arabic matches canonical or alias
+        // (its own phrase first: "سبحان الله وبحمده" is also an alias of "سبحان الله").
         let all_dhikrs = self.get_all_dhikrs()?;
-        let existing = all_dhikrs.into_iter().find(|d| {
-            normalize_arabic(&d.canonical_phrase) == norm_input
-                || normalize_arabic(&d.display_name) == norm_input
-                || d.aliases.iter().any(|a| normalize_arabic(a) == norm_input)
-        });
+        let existing = all_dhikrs
+            .iter()
+            .find(|d| {
+                normalize_arabic(&d.canonical_phrase) == norm_input
+                    || normalize_arabic(&d.display_name) == norm_input
+            })
+            .or_else(|| {
+                all_dhikrs
+                    .iter()
+                    .find(|d| d.aliases.iter().any(|a| normalize_arabic(a) == norm_input))
+            })
+            .cloned();
 
         let dhikr_id = match existing {
             Some(mut d) => {
@@ -482,8 +404,107 @@ impl Database {
 
     pub fn delete_wird_goal(&self, goal_id: i64) -> Result<()> {
         let conn = self.connect()?;
-        conn.execute("DELETE FROM wird_goals WHERE id = ?1;", [goal_id])?;
+        conn.execute("UPDATE wird_goals SET is_active = 0 WHERE id = ?1;", [goal_id])?;
         Ok(())
+    }
+
+    /// Undoes [`Self::delete_wird_goal`], unless the same dhikr was added again meanwhile.
+    pub fn restore_wird_goal(&self, goal_id: i64) -> Result<()> {
+        self.connect()?.execute(
+            "UPDATE wird_goals SET is_active = 1 WHERE id = ?1 AND NOT EXISTS (
+                 SELECT 1 FROM wird_goals other
+                 WHERE other.is_active = 1 AND other.dhikr_id = wird_goals.dhikr_id);",
+            [goal_id],
+        )?;
+        Ok(())
+    }
+
+    /// Removes the latest count of today, of one dhikr or of any, and tells what it was.
+    /// Only a recorded count is ever removed, so a total cannot fall below zero.
+    pub fn undo_last_count(&self, dhikr_id: Option<i64>) -> Result<UndoResult> {
+        let conn = self.connect()?;
+        let last: Option<(i64, i64, String)> = conn
+            .query_row(
+                "SELECT l.id, l.count, d.display_name FROM tasbeeh_logs l
+                 JOIN dhikrs d ON d.id = l.dhikr_id
+                 WHERE l.created_at_utc >= ?1 AND (?2 IS NULL OR l.dhikr_id = ?2)
+                 ORDER BY l.id DESC LIMIT 1;",
+                params![local_day_start_utc(0), dhikr_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((id, ..)) = last {
+            conn.execute("DELETE FROM tasbeeh_logs WHERE id = ?1;", [id])?;
+        }
+        let (count, dhikr_name) = last.map_or((0, None), |(_, count, name)| (count, Some(name)));
+        Ok(UndoResult { dhikr_name, count, snapshot: self.get_dashboard_snapshot()? })
+    }
+
+    /// Keeps one copy of the counts per day, for the last week, next to the database.
+    pub fn backup_daily(&self) -> Result<()> {
+        const KEEP: usize = 7;
+        let dir = self.path.with_file_name("backups");
+        std::fs::create_dir_all(&dir)?;
+        let today = dir.join(format!("tasbeehplus-{}.db", Local::now().format("%Y-%m-%d")));
+        if !today.exists() {
+            self.connect()?.execute("VACUUM INTO ?1;", [today.to_string_lossy()])?;
+        }
+        let mut copies: Vec<PathBuf> = std::fs::read_dir(&dir)?
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                name.starts_with("tasbeehplus-") && name.ends_with(".db")
+            })
+            .collect();
+        copies.sort();
+        for old in copies.iter().rev().skip(KEEP) {
+            std::fs::remove_file(old)?;
+        }
+        Ok(())
+    }
+
+    /// Writes `exports/tasbeehplus-<date>.csv` next to the database: one line per day and dhikr.
+    pub fn export_counts(&self) -> Result<PathBuf> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(
+            "SELECT date(l.created_at_utc, 'localtime') AS day, d.display_name, SUM(l.count)
+             FROM tasbeeh_logs l JOIN dhikrs d ON d.id = l.dhikr_id
+             GROUP BY day, d.id ORDER BY day, d.id;",
+        )?;
+        // The mark at the start makes Excel read Arabic correctly.
+        let mut csv = String::from("\u{feff}التاريخ,الذكر,العدد\r\n");
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let (day, name, count): (String, String, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            csv += &format!("{day},\"{}\",{count}\r\n", name.replace('"', "\"\""));
+        }
+        let dir = self.path.with_file_name("exports");
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("tasbeehplus-{}.csv", Local::now().format("%Y-%m-%d")));
+        std::fs::write(&file, csv)?;
+        Ok(file)
+    }
+
+    fn streak_days(conn: &Connection) -> Result<i64> {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT date(created_at_utc, 'localtime') AS day FROM tasbeeh_logs
+             WHERE day IS NOT NULL ORDER BY day DESC;",
+        )?;
+        let days: Vec<NaiveDate> = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .filter_map(|d| NaiveDate::parse_from_str(&d.ok()?, "%Y-%m-%d").ok())
+            .collect();
+        let today = Local::now().date_naive();
+        let Some(&latest) = days.first() else { return Ok(0) };
+        if (today - latest).num_days() > 1 {
+            return Ok(0);
+        }
+        let run = days
+            .iter()
+            .enumerate()
+            .take_while(|(i, day)| (latest - **day).num_days() == *i as i64)
+            .count();
+        Ok(run as i64)
     }
 
     pub fn get_settings(&self) -> Result<AppSettings> {
@@ -791,13 +812,15 @@ impl Database {
             dhikrs: summaries,
             wirds,
             daily_history,
+            streak_days: Self::streak_days(&conn)?,
+            suggested_phrases: DAILY_DHIKRS.iter().map(|d| d.phrase.to_string()).collect(),
             has_voice_profile,
         })
     }
 
     /// Builds a smart reminder based on active incomplete daily wird goals.
     /// Cycles through unfinished wirds showing exact progress (e.g. 42/100);
-    /// once all daily wirds are completed, rotates gently across all active dhikrs.
+    /// once all daily wirds are completed, rotates gently across the same wird.
     pub fn build_smart_reminder(&self, rotation_index: usize) -> Result<Option<ReminderPayload>> {
         let snapshot = self.get_dashboard_snapshot()?;
         let incomplete: Vec<&WirdProgress> = snapshot
@@ -830,13 +853,13 @@ impl Database {
             }));
         }
 
-        if snapshot.dhikrs.is_empty() {
+        if snapshot.wirds.is_empty() {
             return Ok(None);
         }
 
-        let pick = &snapshot.dhikrs[rotation_index % snapshot.dhikrs.len()];
+        let pick = &snapshot.wirds[rotation_index % snapshot.wirds.len()];
         Ok(Some(ReminderPayload {
-            dhikr_name: pick.display_name.clone(),
+            dhikr_name: pick.dhikr_name.clone(),
             phrase: pick.canonical_phrase.clone(),
             subtitle: "أتممت أورادك اليوم بحمد الله — واصل الذكر الطيّب".to_string(),
             today_count: Some(pick.today_count),
@@ -908,6 +931,10 @@ impl Database {
         let mut bucket_totals: HashMap<String, i64> = HashMap::new();
         let mut period_by_dhikr: HashMap<i64, i64> = HashMap::new();
         let mut total_count = 0i64;
+        let mut by_hour = vec![0i64; 24];
+        let mut day_totals: HashMap<NaiveDate, i64> = HashMap::new();
+        let mut dhikr_buckets: HashMap<(i64, String), i64> = HashMap::new();
+        let mut dhikr_days: HashMap<(i64, NaiveDate), i64> = HashMap::new();
 
         for (dhikr_id, cnt, ts_str) in &logs {
             *period_by_dhikr.entry(*dhikr_id).or_insert(0) += *cnt;
@@ -920,6 +947,11 @@ impl Database {
                     "month" => dt_local.format("%Y-%m").to_string(),
                     _ => dt_local.format("%Y-%m-%d").to_string(),
                 };
+                let day = dt_local.date_naive();
+                by_hour[dt_local.hour() as usize] += *cnt;
+                *day_totals.entry(day).or_insert(0) += *cnt;
+                *dhikr_days.entry((*dhikr_id, day)).or_insert(0) += *cnt;
+                *dhikr_buckets.entry((*dhikr_id, key.clone())).or_insert(0) += *cnt;
                 *bucket_totals.entry(key).or_insert(0) += *cnt;
             }
         }
@@ -962,6 +994,67 @@ impl Database {
             }
         }
 
+        let first_log: Option<chrono::DateTime<Local>> = conn
+            .query_row("SELECT MIN(created_at_utc) FROM tasbeeh_logs;", [], |r| r.get::<_, Option<String>>(0))?
+            .and_then(|ts| chrono::DateTime::parse_from_rfc3339(&ts).ok())
+            .map(|dt| dt.with_timezone(&Local));
+
+        let last_day = end_date.min(today);
+        let first_day = first_log.map_or(last_day, |dt| dt.date_naive()).max(start_date);
+        let days = first_day
+            .iter_days()
+            .take_while(|day| *day <= last_day)
+            .map(|day| ChartBucket {
+                key: day.format("%Y-%m-%d").to_string(),
+                label: day.format("%d/%m").to_string(),
+                count: *day_totals.get(&day).unwrap_or(&0),
+            })
+            .collect();
+
+        let back = |date: NaiveDate| match period {
+            "year" => date.checked_sub_months(chrono::Months::new(12)).unwrap_or(date),
+            _ => date - Duration::days((end_date - start_date).num_days() + 1),
+        };
+        let previous_start = back(start_date);
+        // A period still running is compared with the earlier one up to the same hour.
+        let previous_end_utc = if end_date >= today {
+            Local
+                .from_local_datetime(&back(today).and_time(Local::now().time()))
+                .earliest()
+                .map_or_else(|| naive_date_start_utc(back(today)), |dt| dt.with_timezone(&Utc).to_rfc3339())
+        } else {
+            naive_date_start_utc(back(end_date) + Duration::days(1))
+        };
+        let previous_total = if first_log.is_some_and(|dt| dt.date_naive() <= previous_start) {
+            Some(conn.query_row(
+                "SELECT COALESCE(SUM(count), 0) FROM tasbeeh_logs WHERE created_at_utc >= ?1 AND created_at_utc < ?2;",
+                params![naive_date_start_utc(previous_start), previous_end_utc],
+                |r| r.get(0),
+            )?)
+        } else {
+            None
+        };
+
+        let mut goal_stmt =
+            conn.prepare("SELECT dhikr_id, daily_target, start_date FROM wird_goals WHERE is_active = 1;")?;
+        let goals: HashMap<i64, (i64, NaiveDate)> = goal_stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?
+            .filter_map(Result::ok)
+            .map(|(id, target, start)| {
+                (id, (target, NaiveDate::parse_from_str(&start, "%Y-%m-%d").unwrap_or(start_date)))
+            })
+            .collect();
+        let goal_days_of = |id: i64| -> (i64, i64) {
+            let Some(&(target, since)) = goals.get(&id) else { return (0, 0) };
+            let from = since.max(start_date);
+            let done = from
+                .iter_days()
+                .take_while(|day| *day <= last_day)
+                .filter(|day| *dhikr_days.get(&(id, *day)).unwrap_or(&0) >= target)
+                .count() as i64;
+            (done, ((last_day - from).num_days() + 1).max(0))
+        };
+
         let dhikrs = self.get_all_dhikrs()?;
         let all_map = query_counts_since(&conn, None)?;
         let active_wird_ids: std::collections::HashSet<i64> = self
@@ -982,7 +1075,14 @@ impl Database {
                     } else {
                         0.0
                     };
+                    let (completed_days, goal_days) = goal_days_of(d.id);
                     Some(DhikrPeriodStat {
+                        series: series
+                            .iter()
+                            .map(|b| *dhikr_buckets.get(&(d.id, b.key.clone())).unwrap_or(&0))
+                            .collect(),
+                        completed_days,
+                        goal_days,
                         dhikr_id: d.id,
                         display_name: d.display_name,
                         is_custom: d.is_custom,
@@ -1009,6 +1109,9 @@ impl Database {
             total_count,
             series,
             per_dhikr,
+            previous_total,
+            days,
+            by_hour,
         })
     }
 }
@@ -1060,4 +1163,120 @@ fn query_counts_since(conn: &Connection, since_utc: Option<&str>) -> Result<Hash
         }
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db(name: &str) -> Database {
+        let dir = std::env::temp_dir().join(format!("tasbeehplus-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Database::open(&dir.join("t.db")).unwrap()
+    }
+
+    #[test]
+    fn new_user_starts_with_the_five_daily_dhikrs() {
+        let db = temp_db("defaults");
+        let wirds = db.get_dashboard_snapshot().unwrap().wirds;
+        let names: Vec<&str> = wirds.iter().map(|w| w.dhikr_name.as_str()).collect();
+        assert_eq!(names, DAILY_DHIKRS.iter().map(|d| d.phrase).collect::<Vec<_>>());
+        assert!(wirds.iter().all(|w| w.daily_target == 100));
+
+        // Removing one is final: reopening must not bring it back.
+        db.delete_wird_goal(wirds[0].goal_id).unwrap();
+        let reopened = Database::open(&db.path).unwrap();
+        assert_eq!(reopened.get_dashboard_snapshot().unwrap().wirds.len(), 4);
+    }
+
+    #[test]
+    fn removed_wird_and_last_count_can_be_undone() {
+        let db = temp_db("undo");
+        let wird = db.get_dashboard_snapshot().unwrap().wirds.remove(1);
+        db.record_tasbeeh(wird.dhikr_id, 3, 1, "", 1.0, false).unwrap();
+        db.record_tasbeeh(wird.dhikr_id, 2, 1, "", 1.0, false).unwrap();
+        let undone = db.undo_last_count(None).unwrap();
+        assert_eq!((undone.count, undone.snapshot.today_total), (2, 3));
+        assert_eq!(undone.dhikr_name.as_deref(), Some(wird.dhikr_name.as_str()));
+
+        db.delete_wird_goal(wird.goal_id).unwrap();
+        db.restore_wird_goal(wird.goal_id).unwrap();
+        let snapshot = db.get_dashboard_snapshot().unwrap();
+        assert!(snapshot.wirds.iter().any(|w| w.goal_id == wird.goal_id && w.today_count == 3));
+        assert_eq!(snapshot.streak_days, 1);
+        let csv = std::fs::read_to_string(db.export_counts().unwrap()).unwrap();
+        assert!(csv.contains(&format!("\"{}\",3", wird.dhikr_name)), "{csv}");
+        assert_eq!(db.undo_last_count(None).unwrap().count, 3);
+        assert_eq!(db.undo_last_count(None).unwrap().count, 0);
+    }
+
+    #[test]
+    fn undo_never_goes_below_zero_or_touches_another_dhikr() {
+        let db = temp_db("floor");
+        let wirds = db.get_dashboard_snapshot().unwrap().wirds;
+        let (a, b) = (wirds[0].dhikr_id, wirds[1].dhikr_id);
+        db.record_tasbeeh(a, 1, 0, "", 1.0, false).unwrap();
+        db.record_tasbeeh(b, 4, 1, "", 1.0, false).unwrap();
+        db.record_tasbeeh(a, -5, 0, "", 1.0, false).unwrap();
+        for expected in [1, 0, 0] {
+            assert_eq!(db.undo_last_count(Some(a)).unwrap().count, expected);
+        }
+        let after = db.get_dashboard_snapshot().unwrap().wirds;
+        assert_eq!((after[0].today_count, after[1].today_count), (0, 4));
+    }
+
+    #[test]
+    fn report_compares_periods_and_counts_completed_days() {
+        let db = temp_db("report");
+        let wird = db.get_dashboard_snapshot().unwrap().wirds.remove(0);
+        let conn = db.connect().unwrap();
+        let start = (Local::now().date_naive() - Duration::days(20)).format("%Y-%m-%d").to_string();
+        conn.execute("UPDATE wird_goals SET start_date = ?1;", [start]).unwrap();
+        // Counted at the first minute of the day, so the hour the test runs at does not matter.
+        for (days_ago, count) in [(14, 50), (8, 30), (3, 100), (1, 40), (1, 60), (0, 20)] {
+            conn.execute(
+                "INSERT INTO tasbeeh_logs (dhikr_id, count, source, created_at_utc) VALUES (?1, ?2, 0, ?3);",
+                params![wird.dhikr_id, count, local_day_start_utc(days_ago)],
+            )
+            .unwrap();
+        }
+        let week = db.get_stats_report("week", None, None).unwrap();
+        assert_eq!((week.total_count, week.previous_total), (220, Some(30)));
+        assert_eq!((week.days.len(), week.by_hour[0]), (7, 220));
+        let row = week.per_dhikr.iter().find(|d| d.dhikr_id == wird.dhikr_id).unwrap();
+        assert_eq!((row.completed_days, row.goal_days), (2, 7));
+        assert_eq!(row.series, week.series.iter().map(|b| b.count).collect::<Vec<_>>());
+
+        let today = db.get_stats_report("today", None, None).unwrap();
+        assert_eq!((today.total_count, today.previous_total), (20, Some(100)));
+        // Counting began 14 days ago, so the month before is unknown rather than zero.
+        let month = db.get_stats_report("month", None, None).unwrap();
+        assert_eq!((month.previous_total, month.days.len()), (None, 15));
+    }
+
+    #[test]
+    fn a_phrase_is_added_as_itself_before_as_a_variant() {
+        let db = temp_db("canonical");
+        db.create_wird_goal("سبحان الله وبحمده", 1000, 0, true).unwrap();
+        let wirds = db.get_dashboard_snapshot().unwrap().wirds;
+        assert_eq!(wirds.len(), 5);
+        assert!(wirds.iter().any(|w| w.dhikr_key == "subhanallah_wabihamdihi" && w.daily_target == 1000));
+    }
+
+    #[test]
+    fn backup_is_a_readable_copy() {
+        let db = temp_db("backup");
+        db.backup_daily().unwrap();
+        db.backup_daily().unwrap();
+        let copy = std::fs::read_dir(db.path.with_file_name("backups")).unwrap().next().unwrap().unwrap();
+        assert_eq!(Database { path: copy.path() }.get_dashboard_snapshot().unwrap().wirds.len(), 5);
+    }
+
+    #[test]
+    fn quiet_hours_cross_midnight() {
+        let mut s = AppSettings { quiet_hours_enabled: true, ..Default::default() };
+        assert!(s.is_quiet_at(23) && s.is_quiet_at(3) && !s.is_quiet_at(7) && !s.is_quiet_at(15));
+        s.quiet_hours_enabled = false;
+        assert!(!s.is_quiet_at(23));
+    }
 }

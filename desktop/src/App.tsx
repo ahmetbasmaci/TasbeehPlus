@@ -2,9 +2,10 @@ import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
 import { APP_ROUTES, TAURI_EVENTS } from './constants/config';
+import { DesignPage } from './pages/DesignPage';
 import { HudPage } from './pages/HudPage';
 import { OverlayPage } from './pages/OverlayPage';
-import { SanctuaryPage } from './pages/SanctuaryPage';
+import { TodayPage } from './pages/TodayPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { StatsPage } from './pages/StatsPage';
 import { VoiceProfilePage } from './pages/VoiceProfilePage';
@@ -14,6 +15,7 @@ import { useTasbeehStore } from './store/useTasbeehStore';
 import type {
   AppSettings,
   CelebrationPayload,
+  DashboardSnapshot,
   PipelineStatus,
   RecognitionEvent,
   ReminderPayload,
@@ -33,8 +35,8 @@ function MainAppCoordinator() {
     triggerCelebration,
     showReminder,
     setEnrollProgress,
-    setDhikrEnrollProgress,
-  } = useTasbeehStore();
+    setSnapshot,
+  } = useTasbeehStore.getState();
 
   useEffect(() => {
     if (isStandaloneWindow) return;
@@ -49,10 +51,7 @@ function MainAppCoordinator() {
       tauriBridge.onEvent<CelebrationPayload>(TAURI_EVENTS.WIRD_CELEBRATION, triggerCelebration),
       tauriBridge.onEvent<ReminderPayload>(TAURI_EVENTS.REMINDER_TICK, showReminder),
       tauriBridge.onEvent<number>(TAURI_EVENTS.ENROLL_PROGRESS, setEnrollProgress),
-      tauriBridge.onEvent<{ dhikrId: number; progress: number }>(
-        TAURI_EVENTS.DHIKR_ENROLL_PROGRESS,
-        setDhikrEnrollProgress,
-      ),
+      tauriBridge.onEvent<DashboardSnapshot>(TAURI_EVENTS.SNAPSHOT_UPDATED, setSnapshot),
     ]);
 
     return () => {
@@ -68,7 +67,7 @@ function MainAppCoordinator() {
     triggerCelebration,
     showReminder,
     setEnrollProgress,
-    setDhikrEnrollProgress,
+    setSnapshot,
   ]);
 
   return (
@@ -76,12 +75,13 @@ function MainAppCoordinator() {
       <Route path={APP_ROUTES.OVERLAY} element={<OverlayPage />} />
       <Route path={APP_ROUTES.HUD} element={<HudPage />} />
       <Route element={<AppShell />}>
-        <Route path={APP_ROUTES.SANCTUARY} element={<SanctuaryPage />} />
+        <Route path={APP_ROUTES.TODAY} element={<TodayPage />} />
         <Route path={APP_ROUTES.WIRD} element={<WirdPage />} />
         <Route path={APP_ROUTES.STATS} element={<StatsPage />} />
         <Route path={APP_ROUTES.VOICE} element={<VoiceProfilePage />} />
         <Route path={APP_ROUTES.SETTINGS} element={<SettingsPage />} />
-        <Route path="*" element={<Navigate to={APP_ROUTES.SANCTUARY} replace />} />
+        <Route path={APP_ROUTES.DESIGN} element={<DesignPage />} />
+        <Route path="*" element={<Navigate to={APP_ROUTES.TODAY} replace />} />
       </Route>
     </Routes>
   );

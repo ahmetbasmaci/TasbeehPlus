@@ -1,0 +1,80 @@
+/* Design values. Every colour, size, radius and shadow of the app lives here; see DESIGN.md.
+   Format matters: scripts/check-design.mjs reads the two blocks and measures their contrast. */
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --canvas: #131517;
+  --surface: #1c1f22;
+  --raised: #2a2e32;
+  --sunken: #17191c;
+  --line: #30353a;
+  --field-line: #7b838a;
+  --ink: #f1f3f4;
+  --ink-2: #b7bdc2;
+  --ink-3: #9aa1a7;
+  --accent: #f1f3f4;
+  --accent-fill: #d5dade;
+  --accent-fill-hover: #f1f3f4;
+  --on-accent: #16181a;
+  --accent-soft: #353a3f;
+  --progress-start: #f0554b;
+  --progress-middle: #fb8c3c;
+  --progress-near: #fbbf3c;
+  --done: #5fdd9d;
+  --done-fill: #35c983;
+  --done-soft: #17382a;
+  --danger: #f9a8d4;
+  --danger-soft: #41202f;
+  --bead: #363b40;
+  --focus: #f1f3f4;
+  --scrim: #0b0c0dc7;
+  --float: 0 18px 48px -12px #000000b3;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --canvas: #eceef0;
+  --surface: #ffffff;
+  --raised: #e4e7ea;
+  --sunken: #f6f7f8;
+  --line: #d6dade;
+  --field-line: #7f878e;
+  --ink: #1b1e21;
+  --ink-2: #474d53;
+  --ink-3: #5b6268;
+  --accent: #1b1e21;
+  --accent-fill: #40474e;
+  --accent-fill-hover: #2b3036;
+  --on-accent: #ffffff;
+  --accent-soft: #d9dde1;
+  --progress-start: #cf2f27;
+  --progress-middle: #c65a0c;
+  --progress-near: #ae7200;
+  --done: #0b6b41;
+  --done-fill: #0b8a52;
+  --done-soft: #d5f3e3;
+  --danger: #9d174d;
+  --danger-soft: #fce3ee;
+  --bead: #dfe3e6;
+  --focus: #1b1e21;
+  --scrim: #1b1e2180;
+  --float: 0 18px 48px -16px #1b1e2152;
+}
+
+/* Floating counter: its own see-through surfaces, always dark because any wallpaper can be behind it. */
+[data-hud-tint='emerald'] {
+  --hud: #1c1f22;
+}
+[data-hud-tint='gold'] {
+  --hud: #17130b;
+}
+[data-hud-tint='obsidian'] {
+  --hud: #07090b;
+}
+
+:root {
+  --ui-font: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, sans-serif;
+  --dhikr-font: 'Amiri', 'IBM Plex Sans Arabic', Georgia, serif;
+  --settle: cubic-bezier(0.16, 1, 0.3, 1);
+}

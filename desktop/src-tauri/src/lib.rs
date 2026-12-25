@@ -84,19 +84,10 @@ pub fn sync_hud_window(app: &AppHandle, hud: &HudSettings, active_wird_count: us
     } else {
         match hud.layout.as_str() {
             "minimal" => (286.0, 62.0),
-            "compact" => (388.0, 108.0),
+            "compact" => (388.0, 118.0),
             _ => {
-                let wird_rows = if hud.show_wirds {
-                    active_wird_count.clamp(1, 5) as f64
-                } else {
-                    0.0
-                };
-                let wirds_h = if hud.show_wirds {
-                    18.0 + wird_rows * 36.0
-                } else {
-                    0.0
-                };
-                (340.0, 128.0 + wirds_h)
+                let wird_rows = if hud.show_wirds { active_wird_count.clamp(1, 5) } else { 0 };
+                (340.0, 92.0 + 35.0 * wird_rows as f64)
             }
         }
     };
@@ -319,7 +310,11 @@ pub fn run() {
                 loop {
                     thread::sleep(Duration::from_secs(30));
                     let settings = rem_db.get_settings().unwrap_or_default();
-                    if !settings.reminders_enabled {
+                    if let Err(err) = rem_db.backup_daily() {
+                        eprintln!("[DB] daily backup failed: {err}");
+                    }
+                    let hour = chrono::Timelike::hour(&chrono::Local::now());
+                    if !settings.reminders_enabled || settings.is_quiet_at(hour) {
                         last_tick = Instant::now();
                         continue;
                     }
@@ -436,8 +431,9 @@ pub fn run() {
             commands::hide_overlay,
             commands::report_false_positive,
             commands::report_missed_dhikr,
-            commands::enroll_dhikr_prototype,
-            commands::clear_dhikr_prototype,
+            commands::restore_wird_goal,
+            commands::undo_last_count,
+            commands::export_counts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TasbeehPlus");

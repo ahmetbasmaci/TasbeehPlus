@@ -1,11 +1,12 @@
 export const APP_ROUTES = {
-  SANCTUARY: '/',
+  TODAY: '/',
   WIRD: '/wird',
   STATS: '/stats',
   VOICE: '/voice',
   SETTINGS: '/settings',
   OVERLAY: '/overlay',
   HUD: '/hud',
+  DESIGN: '/design',
 } as const;
 
 export const TAURI_EVENTS = {
@@ -20,21 +21,17 @@ export const TAURI_EVENTS = {
   SNAPSHOT_UPDATED: 'tasbeeh://snapshot-updated',
   SETTINGS_UPDATED: 'tasbeeh://settings-updated',
   ENROLL_PROGRESS: 'tasbeeh://enroll-progress',
-  DHIKR_ENROLL_PROGRESS: 'tasbeeh://dhikr-enroll-progress',
 } as const;
 
-export const ENGINE_MODES = {
-  PRO_HYBRID: 'pro_hybrid',
-  FASTCONFORMER_UNIVERSAL: 'fastconformer',
-  WHISPER_TURBO_PRO: 'whisper_turbo',
-  LEGACY_WHISPER: 'whisper',
-} as const;
+export const ENGINE_MODES = { ACCURATE: 'pro_hybrid', FAST: 'fastconformer' } as const;
 
 export const UI_LIMITS = {
   MAX_LIVE_FEED_ITEMS: 40,
   VOICE_ENROLL_SECONDS: 7,
   WHISPER_ENROLL_SECONDS: 7,
-  DHIKR_PROTOTYPE_ENROLL_SECONDS: 9,
+  TOAST_MS: 7000,
+  DEFAULT_TARGET: 100,
+  MIC_TEST_REPEATS: 10,
   OVERLAY_AUTO_DISMISS_MS: 10000,
   REMINDER_AUTO_DISMISS_MS: 10000,
   HUD_HIT_FLASH_MS: 3600,
@@ -59,7 +56,7 @@ export const DEFAULT_HUD_SETTINGS = {
 };
 
 export const DEFAULT_APP_SETTINGS = {
-  engineMode: 'pro_hybrid' as const,
+  engineMode: ENGINE_MODES.ACCURATE,
   speakerVerificationEnabled: true,
   speakerThreshold: 0.48,
   vadThreshold: 0.38,
@@ -67,6 +64,9 @@ export const DEFAULT_APP_SETTINGS = {
   fuzzyMatchThreshold: 0.76,
   remindersEnabled: true,
   reminderPriority: 1,
+  quietHoursEnabled: false,
+  quietHoursStart: 22,
+  quietHoursEnd: 7,
   celebrationsEnabled: true,
   denoiserEnabled: true,
   minimizeToTray: true,

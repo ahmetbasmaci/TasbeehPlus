@@ -2,7 +2,8 @@
 //!
 //! Simulates a microphone in 10 ms callbacks with the real decode cost, so a decoder that is too slow
 //! shows up as delay. Usage: count_bench [--suite glued,mixed] [--save NAME] [--denoise off]
-//! [--voice CLIP.wav] [-v|-vv]. `--voice` turns speaker verification on, enrolled from that recording.
+//! [--voice CLIP.wav] [--wird KEY,KEY] [-v|-vv]. `--voice` turns speaker verification on, enrolled from that recording.
+//! `--wird` tracks only those adhkar; everything else said should then count nothing.
 mod support;
 
 use std::time::Instant;
@@ -18,7 +19,10 @@ use tasbeehplus_desktop_lib::storage::db::Database;
 fn main() {
     let paths = AppPaths::discover();
     let db = std::env::temp_dir().join("tasbeeh_count_bench.db");
-    let dhikrs = Database::open(&db).unwrap().get_all_dhikrs().unwrap();
+    let mut dhikrs = Database::open(&db).unwrap().get_all_dhikrs().unwrap();
+    if let Some(keys) = arg("--wird") {
+        dhikrs.retain(|d| keys.split(',').any(|k| k == d.key));
+    }
     let mut settings = AppSettings::default();
     // Whisper runs on its own thread in the app and is not part of live counting.
     settings.engine_mode = "fastconformer".into();

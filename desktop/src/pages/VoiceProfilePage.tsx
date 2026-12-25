@@ -1,108 +1,90 @@
 import { useState } from 'react';
-import { Fingerprint, Headphones, Trash2 } from 'lucide-react';
+import { Check, Headphones, Mic, Trash2 } from 'lucide-react';
+import { Badge, Button, Card, Dialog, PageHeader, ProgressBar } from '../components/ui';
 import { APP_STRINGS } from '../constants/strings';
 import { useTasbeehStore } from '../store/useTasbeehStore';
 
+const text = APP_STRINGS.voice;
+type Mode = 'normal' | 'whisper';
+
 export function VoiceProfilePage() {
-  const { status, isEnrolling, enrollProgress, startVoiceEnrollment, clearVoiceProfile } =
-    useTasbeehStore();
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const status = useTasbeehStore((s) => s.status);
+  const isEnrolling = useTasbeehStore((s) => s.isEnrolling);
+  const progress = useTasbeehStore((s) => s.enrollProgress);
+  const { startVoiceEnrollment, clearVoiceProfile, showNotice } = useTasbeehStore.getState();
+  const [mode, setMode] = useState<Mode>('normal');
+  const [confirming, setConfirming] = useState(false);
 
-  const handleEnrollNormal = async () => {
-    setFeedback(APP_STRINGS.voice.enrolling);
-    try {
-      await startVoiceEnrollment('normal');
-      setFeedback(APP_STRINGS.voice.enrolledSuccess);
-    } catch (err) {
-      setFeedback(String(err));
-    }
+  const record = (next: Mode) => {
+    setMode(next);
+    startVoiceEnrollment(next)
+      .then(() => showNotice(text.saved))
+      .catch(() => {
+        // The store already shows the reason.
+      });
   };
 
-  const handleEnrollWhisper = async () => {
-    setFeedback(APP_STRINGS.voice.enrollingWhisper);
-    try {
-      await startVoiceEnrollment('whisper');
-      setFeedback(APP_STRINGS.voice.enrolledWhisperSuccess);
-    } catch (err) {
-      setFeedback(String(err));
-    }
-  };
-
-  const handleClear = async () => {
-    await clearVoiceProfile();
-    setFeedback(APP_STRINGS.voice.clearedSuccess);
-  };
+  const step = (id: Mode, title: string, hint: string, enabled: boolean) => (
+    <Card title={title} hint={hint}>
+      {isEnrolling && mode === id ? (
+        <div className="space-y-2" role="status">
+          <p className="text-body font-semibold text-accent">{text.recording}</p>
+          <ProgressBar plain value={progress} target={1} label={text.recording} />
+        </div>
+      ) : (
+        <Button
+          variant={id === 'normal' && !status.hasVoiceProfile ? 'primary' : 'secondary'}
+          icon={id === 'normal' ? Mic : Headphones}
+          disabled={!enabled || isEnrolling || !status.modelsReady}
+          onClick={() => record(id)}
+        >
+          {text.record}
+        </Button>
+      )}
+    </Card>
+  );
 
   return (
-    <section className="p-6 rounded-2xl bg-[#10171c] border border-white/[0.08] space-y-5">
-      <div className="flex items-start justify-between gap-4">
-        <div className="space-y-1.5">
-          <h2 className="text-lg font-bold text-[#ecf3f0]">{APP_STRINGS.voice.title}</h2>
-          <p className="text-sm text-[#9cb3aa] leading-relaxed max-w-2xl">
-            {APP_STRINGS.voice.description}
-          </p>
+    <>
+      <PageHeader
+        title={text.title}
+        hint={text.hint}
+        action={
+          <Badge tone={status.hasVoiceProfile ? 'accent' : 'neutral'} icon={status.hasVoiceProfile ? Check : undefined}>
+            {status.hasVoiceProfile ? text.enrolled : text.notEnrolled}
+          </Badge>
+        }
+      />
+      <Card>
+        <p className="text-body text-ink-2">{text.readAloud}</p>
+        <p className="mt-2 font-dhikr text-dhikr-lg text-balance text-ink">{text.sample}</p>
+      </Card>
+      <div className="grid gap-4 lg:grid-cols-2">
+        {step('normal', text.normalTitle, text.normalHint, true)}
+        {step('whisper', text.whisperTitle, text.whisperHint, status.hasVoiceProfile)}
+      </div>
+      {status.hasVoiceProfile && (
+        <div>
+          <Button variant="danger" icon={Trash2} disabled={isEnrolling} onClick={() => setConfirming(true)}>
+            {text.clear}
+          </Button>
         </div>
-        <span
-          className={`text-xs font-semibold px-3 py-1 rounded-full whitespace-nowrap ${
-            status.hasVoiceProfile
-              ? 'bg-emerald-500/15 text-emerald-400'
-              : 'bg-white/[0.06] text-[#9cb3aa]'
-          }`}
-        >
-          {status.hasVoiceProfile
-            ? APP_STRINGS.status.voiceEnrolled
-            : APP_STRINGS.status.voiceNotEnrolled}
-        </span>
-      </div>
-
-      <div className="p-5 rounded-xl bg-[#090d10] border border-emerald-500/30 text-center space-y-2">
-        <p className="font-dhikr text-2xl text-[#ecf3f0] leading-loose">
-          {APP_STRINGS.voice.samplePrompt}
-        </p>
-        <p className="text-xs text-[#9cb3aa]">{APP_STRINGS.voice.whisperHint}</p>
-      </div>
-
-      <div className="space-y-2">
-        <div className="h-2.5 w-full rounded-full bg-[#090d10] overflow-hidden">
-          <div
-            className="h-full rounded-full bg-emerald-500 transition-all duration-150"
-            style={{ width: `${Math.round(enrollProgress * 100)}%` }}
-          />
-        </div>
-        {feedback && <p className="text-xs text-emerald-400 font-medium">{feedback}</p>}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          disabled={isEnrolling || !status.modelsReady}
-          onClick={() => void handleEnrollNormal()}
-          className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-sm font-semibold transition-colors cursor-pointer"
-        >
-          <Fingerprint className="w-4 h-4" />
-          <span>{APP_STRINGS.actions.enrollVoice}</span>
-        </button>
-
-        <button
-          type="button"
-          disabled={isEnrolling || !status.modelsReady}
-          onClick={() => void handleEnrollWhisper()}
-          className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#162026] hover:bg-emerald-500/15 disabled:opacity-45 border border-emerald-500/30 text-sm font-medium text-emerald-300 transition-colors cursor-pointer"
-        >
-          <Headphones className="w-4 h-4" />
-          <span>{APP_STRINGS.actions.enrollWhisperVoice}</span>
-        </button>
-
-        <button
-          type="button"
-          disabled={isEnrolling || !status.hasVoiceProfile}
-          onClick={() => void handleClear()}
-          className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#162026] hover:bg-red-500/15 disabled:opacity-40 border border-white/[0.08] text-sm text-[#ecf3f0] hover:text-red-300 transition-colors cursor-pointer"
-        >
-          <Trash2 className="w-4 h-4" />
-          <span>{APP_STRINGS.actions.clearVoice}</span>
-        </button>
-      </div>
-    </section>
+      )}
+      {confirming && (
+        <Dialog title={text.clear} onClose={() => setConfirming(false)}>
+          <p className="mb-5 text-body text-ink-2">{text.clearQuestion}</p>
+          <Button
+            variant="danger"
+            icon={Trash2}
+            onClick={() => {
+              setConfirming(false);
+              void clearVoiceProfile().then(() => showNotice(text.cleared));
+            }}
+          >
+            {text.clearConfirm}
+          </Button>
+        </Dialog>
+      )}
+    </>
   );
 }

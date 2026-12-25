@@ -14,7 +14,8 @@ use crate::ai::fastconformer::{FastConformerResult, TimedWord};
 use crate::ai::sherpa_ffi::SileroVad;
 use crate::config::AppPaths;
 use crate::domain::matcher::{
-    group_hits, is_pure_casual_filler_transcript, match_dhikr_spans, normalize_arabic, DhikrSpan,
+    group_hits, is_pure_casual_filler_transcript, match_dhikr_spans, normalize_arabic, untracked_adhkar,
+    DhikrSpan,
 };
 use crate::domain::{AppSettings, DhikrHit, DhikrItem, UserVoiceProfile};
 
@@ -558,7 +559,9 @@ fn rescue_via_ctc_llr(
         "الله يهديك",
         "الله يسلمك",
     ];
-    for filler in FILLER_COMPETITORS {
+    let untracked = untracked_adhkar(active_dhikrs);
+    let competitors = FILLER_COMPETITORS.iter().copied().chain(untracked.iter().map(String::as_str));
+    for filler in competitors {
         let f_llr = eng.score_phrase_ctc_llr(fc_res, filler);
         if f_llr + 0.15 >= best_llr {
             return None;
