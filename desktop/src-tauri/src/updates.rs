@@ -10,6 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use crate::config::is_installed_copy;
 use crate::storage::db::Database;
 
 const FIRST_CHECK: Duration = Duration::from_secs(20);
@@ -114,12 +115,6 @@ impl Updates {
         app.emit("tasbeeh://update-ready", version)?;
         Ok(())
     }
-}
-
-/// The setup file puts its uninstaller beside the app. A copy run from the project folder has none,
-/// and an installer would not replace it.
-fn is_installed_copy() -> bool {
-    std::env::current_exe().is_ok_and(|exe| exe.with_file_name("uninstall.exe").exists())
 }
 
 fn keep_only(dir: &Path, keep: Option<&Path>) {

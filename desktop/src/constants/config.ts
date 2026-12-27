@@ -74,6 +74,7 @@ export const DEFAULT_APP_SETTINGS = {
   celebrationsEnabled: true,
   denoiserEnabled: true,
   minimizeToTray: true,
+  launchOnStartup: true,
   autoUpdate: true,
   onboarded: true,
   hud: DEFAULT_HUD_SETTINGS,

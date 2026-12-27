@@ -50,6 +50,9 @@ pub fn save_settings(
     state: State<'_, AppState>,
 ) -> Result<PipelineStatus, String> {
     let prev = state.db.get_settings().unwrap_or_default();
+    if prev.launch_on_startup != settings.launch_on_startup {
+        crate::autostart::sync(settings.launch_on_startup)?;
+    }
     state.hotkeys.apply(&prev.hud, &settings.hud)?;
     let hud_clone = settings.hud.clone();
     let settings_clone = settings.clone();

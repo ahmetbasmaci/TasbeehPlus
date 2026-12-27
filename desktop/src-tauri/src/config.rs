@@ -119,6 +119,11 @@ impl AppPaths {
     }
 }
 
+/// The setup file puts its uninstaller beside the app. A copy run from the project folder has none.
+pub fn is_installed_copy() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.with_file_name("uninstall.exe").exists())
+}
+
 fn resolve_data_dir(root: &Path) -> PathBuf {
     let local_data = root.join("data");
     if local_data.exists() || root.join("training").exists() {

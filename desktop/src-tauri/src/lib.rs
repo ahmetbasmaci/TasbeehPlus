@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod audio;
+pub mod autostart;
 pub mod commands;
 pub mod config;
 pub mod domain;
@@ -174,6 +175,9 @@ pub fn run() {
             let handle = app.handle().clone();
             let pipeline = AudioPipeline::new(paths_for_setup.clone(), db_for_setup.clone(), handle.clone())?;
             let startup_settings = db_for_setup.get_settings().unwrap_or_default();
+            if let Err(err) = autostart::sync(startup_settings.launch_on_startup) {
+                eprintln!("[AUTOSTART] {err}");
+            }
             let hotkeys = hotkey::HotkeyManager::start(
                 handle.clone(),
                 &startup_settings.hud,

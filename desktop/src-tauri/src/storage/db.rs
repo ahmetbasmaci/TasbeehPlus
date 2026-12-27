@@ -54,6 +54,28 @@ impl Database {
             )?;
             conn.pragma_update(None, "user_version", 2)?;
         }
+        if version < 3 {
+            // Seed app_settings explicitly so launchOnStartup=true is persisted in SQLite immediately
+            // on fresh installs and upgrades from before 2.2.0, without overriding an explicit choice.
+            let has_logs: bool =
+                conn.query_row("SELECT EXISTS (SELECT 1 FROM tasbeeh_logs);", [], |r| r.get(0))?;
+            let defaults = AppSettings {
+                onboarded: has_logs,
+                ..AppSettings::default()
+            };
+            let defaults_json = serde_json::to_string(&defaults)?;
+            conn.execute(
+                "INSERT OR IGNORE INTO app_settings (id, settings_json, updated_at_utc)
+                 VALUES (1, ?1, ?2);",
+                params![defaults_json, Utc::now().to_rfc3339()],
+            )?;
+            conn.execute(
+                "UPDATE app_settings SET settings_json = json_set(settings_json, '$.launchOnStartup', json('true'))
+                 WHERE id = 1 AND json_extract(settings_json, '$.launchOnStartup') IS NULL;",
+                [],
+            )?;
+            conn.pragma_update(None, "user_version", 3)?;
+        }
         Ok(())
     }
 
@@ -1450,5 +1472,50 @@ mod tests {
         assert!(s.is_quiet_at(23) && s.is_quiet_at(3) && !s.is_quiet_at(7) && !s.is_quiet_at(15));
         s.quiet_hours_enabled = false;
         assert!(!s.is_quiet_at(23));
+    }
+
+    #[test]
+    fn startup_setting_is_persisted_in_db_and_respects_user_choice() {
+        let db = temp_db("autostart");
+        let conn = db.connect().unwrap();
+        let raw: String = conn
+            .query_row("SELECT settings_json FROM app_settings WHERE id = 1;", [], |r| r.get(0))
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.get("launchOnStartup").and_then(|v| v.as_bool()), Some(true));
+
+        // Legacy row without launchOnStartup migrates to true while keeping other fields intact.
+        conn.execute(
+            "UPDATE app_settings SET settings_json = '{\"minimizeToTray\":false}' WHERE id = 1;",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        drop(conn);
+        let migrated = Database::open(&db.path).unwrap().get_settings().unwrap();
+        assert!(migrated.launch_on_startup);
+        assert!(!migrated.minimize_to_tray);
+
+        // Explicit false choice survives reopening and re-running migration.
+        let mut off = migrated;
+        off.launch_on_startup = false;
+        Database::open(&db.path).unwrap().save_settings(&off).unwrap();
+        db.connect().unwrap().pragma_update(None, "user_version", 2).unwrap();
+        let reopened = Database::open(&db.path).unwrap().get_settings().unwrap();
+        assert!(!reopened.launch_on_startup);
+    }
+
+    #[test]
+    fn upgrade_without_settings_row_keeps_onboarded_when_logs_exist() {
+        let db = temp_db("upgrade_no_settings");
+        let wird = db.get_dashboard_snapshot().unwrap().wirds.remove(0);
+        db.record_tasbeeh(wird.dhikr_id, 1, 0, "", 1.0, false).unwrap();
+        let conn = db.connect().unwrap();
+        conn.execute("DELETE FROM app_settings;", []).unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        drop(conn);
+        let reopened = Database::open(&db.path).unwrap().get_settings().unwrap();
+        assert!(reopened.onboarded);
+        assert!(reopened.launch_on_startup);
     }
 }

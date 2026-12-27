@@ -196,6 +196,7 @@ export interface AppSettings {
   celebrationsEnabled: boolean;
   denoiserEnabled: boolean;
   minimizeToTray: boolean;
+  launchOnStartup: boolean;
   autoUpdate: boolean;
   onboarded: boolean;
   hud: HudSettings;

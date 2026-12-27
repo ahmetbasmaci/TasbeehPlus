@@ -287,6 +287,8 @@ export const APP_STRINGS = {
     themeSystem: 'مثل ويندوز',
     tray: 'يبقى يعمل عند إغلاق النافذة',
     trayHint: 'تجده في أيقونته جنب الساعة.',
+    startup: 'يعمل مع تشغيل ويندوز',
+    startupHint: 'يفتح وحده عند تشغيل الجهاز.',
     welcome: 'التعريف بالبرنامج',
     welcomeShow: 'شاهده من جديد',
     advancedTitle: 'إعدادات متقدمة',

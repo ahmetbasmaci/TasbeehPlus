@@ -344,6 +344,9 @@ export function SettingsPage() {
         <SettingRow title={text.tray} hint={text.trayHint}>
           <Switch label={text.tray} checked={settings.minimizeToTray} onChange={(minimizeToTray) => patch({ minimizeToTray })} />
         </SettingRow>
+        <SettingRow title={text.startup} hint={text.startupHint}>
+          <Switch label={text.startup} checked={settings.launchOnStartup} onChange={(launchOnStartup) => patch({ launchOnStartup })} />
+        </SettingRow>
         <SettingRow title={APP_STRINGS.update.auto} hint={APP_STRINGS.update.autoHint}>
           {version && <Badge>{APP_STRINGS.update.version(version)}</Badge>}
           <Switch label={APP_STRINGS.update.auto} checked={settings.autoUpdate} onChange={(autoUpdate) => patch({ autoUpdate })} />
