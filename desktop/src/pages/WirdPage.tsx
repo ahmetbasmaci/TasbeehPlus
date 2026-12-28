@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { BookOpenCheck, Check, Pencil, Plus, Trash2 } from 'lucide-react';
+import { BookOpen, BookOpenCheck, Check, Pencil, Plus, Trash2 } from 'lucide-react';
+import { VirtueDialog } from '../components/VirtueDialog';
 import {
   Badge,
   Button,
@@ -65,6 +66,7 @@ const targetError = (target: string) => (Number.parseInt(target, 10) > 0 ? null 
 
 function AddCard({ wirds }: { wirds: WirdProgress[] }) {
   const suggestions = useTasbeehStore((s) => s.snapshot?.suggestedPhrases ?? NO_PHRASES);
+  const dhikrs = useTasbeehStore((s) => s.snapshot?.dhikrs);
   const { createWird, showNotice } = useTasbeehStore.getState();
   const [phrase, setPhrase] = useState('');
   const [target, setTarget] = useState(String(UI_LIMITS.DEFAULT_TARGET));
@@ -72,6 +74,8 @@ function AddCard({ wirds }: { wirds: WirdProgress[] }) {
   const [phraseError, setPhraseError] = useState<string | null>(null);
   const tracked = new Set(wirds.flatMap((w) => [w.dhikrName, w.canonicalPhrase]));
   const available = suggestions.filter((p) => !tracked.has(p));
+  const virtueFor = (p: string) =>
+    dhikrs?.find((d) => d.canonicalPhrase === p || d.displayName === p)?.virtue?.summary;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -112,6 +116,7 @@ function AddCard({ wirds }: { wirds: WirdProgress[] }) {
               key={p}
               size="sm"
               icon={Plus}
+              title={virtueFor(p)}
               onClick={() =>
                 void createWird(p, UI_LIMITS.DEFAULT_TARGET, 0, true).then(() => showNotice(APP_STRINGS.today.added(p)))
               }
@@ -153,6 +158,7 @@ export function WirdPage() {
   const wirds = useTasbeehStore((s) => s.snapshot?.wirds);
   const deleteWird = useTasbeehStore((s) => s.deleteWird);
   const [editing, setEditing] = useState<WirdProgress | null>(null);
+  const [readingVirtue, setReadingVirtue] = useState<WirdProgress | null>(null);
   if (!wirds) return null;
   return (
     <>
@@ -180,7 +186,11 @@ export function WirdPage() {
                     {w.targetDays > 0 && <span>{text.dayOf(w.daysElapsed, w.targetDays)}</span>}
                     <span>{text.total(w.allTimeCount)}</span>
                   </p>
+                  {w.virtue && <p className="text-caption text-ink-2">{w.virtue.summary}</p>}
                 </div>
+                {w.virtue && (
+                  <IconButton icon={BookOpen} label={APP_STRINGS.virtue.button} onClick={() => setReadingVirtue(w)} />
+                )}
                 <IconButton icon={Pencil} label={text.edit} onClick={() => setEditing(w)} />
                 <IconButton icon={Trash2} tone="danger" label={text.remove} onClick={() => void deleteWird(w)} />
               </li>
@@ -189,6 +199,13 @@ export function WirdPage() {
         )}
       </Card>
       {editing && <EditDialog wird={editing} onClose={() => setEditing(null)} />}
+      {readingVirtue && readingVirtue.virtue && (
+        <VirtueDialog
+          dhikrName={readingVirtue.dhikrName}
+          virtue={readingVirtue.virtue}
+          onClose={() => setReadingVirtue(null)}
+        />
+      )}
     </>
   );
 }

@@ -1,3 +1,9 @@
+export interface DhikrVirtue {
+  summary: string;
+  hadith: string;
+  source: string;
+}
+
 export interface DhikrSummary {
   id: number;
   key: string;
@@ -12,6 +18,7 @@ export interface DhikrSummary {
   weekCount: number;
   monthCount: number;
   allTimeCount: number;
+  virtue: DhikrVirtue | null;
 }
 
 export interface WirdProgress {
@@ -31,6 +38,7 @@ export interface WirdProgress {
   progressPercent: number;
   isCompletedToday: boolean;
   celebrationEnabled: boolean;
+  virtue: DhikrVirtue | null;
 }
 
 export interface DailyPoint {
@@ -176,6 +184,7 @@ export interface HudSettings {
   showWirds: boolean;
   toggleShortcut: string;
   lockShortcut: string;
+  micShortcut: string;
   customX: number | null;
   customY: number | null;
 }
@@ -194,6 +203,7 @@ export interface AppSettings {
   quietHoursStart: number;
   quietHoursEnd: number;
   celebrationsEnabled: boolean;
+  soundsEnabled: boolean;
   denoiserEnabled: boolean;
   minimizeToTray: boolean;
   launchOnStartup: boolean;

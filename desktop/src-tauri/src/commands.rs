@@ -218,23 +218,47 @@ pub fn list_microphones(state: State<'_, AppState>) -> Vec<AudioDeviceInfo> {
 }
 
 #[tauri::command]
-pub fn start_listening(state: State<'_, AppState>) -> Result<PipelineStatus, String> {
-    state.pipeline.start_listening().map_err(|e| e.to_string())
+pub fn start_listening(app: AppHandle, state: State<'_, AppState>) -> Result<PipelineStatus, String> {
+    let prev = state.pipeline.status();
+    let was_live = prev.is_listening && !prev.is_paused;
+    let st = state.pipeline.start_listening().map_err(|e| e.to_string())?;
+    if !was_live && st.is_listening && !st.is_paused {
+        crate::play_sound_if_enabled(&app, crate::sound::SoundEffect::MicOn);
+    }
+    Ok(st)
 }
 
 #[tauri::command]
-pub fn pause_listening(state: State<'_, AppState>) -> PipelineStatus {
-    state.pipeline.pause_listening()
+pub fn pause_listening(app: AppHandle, state: State<'_, AppState>) -> PipelineStatus {
+    let prev = state.pipeline.status();
+    let was_live = prev.is_listening && !prev.is_paused;
+    let st = state.pipeline.pause_listening();
+    if was_live && st.is_paused {
+        crate::play_sound_if_enabled(&app, crate::sound::SoundEffect::MicOff);
+    }
+    st
 }
 
 #[tauri::command]
-pub fn resume_listening(state: State<'_, AppState>) -> PipelineStatus {
-    state.pipeline.resume_listening()
+pub fn resume_listening(app: AppHandle, state: State<'_, AppState>) -> PipelineStatus {
+    let prev = state.pipeline.status();
+    let was_live = prev.is_listening && !prev.is_paused;
+    let st = state.pipeline.resume_listening();
+    if !was_live && st.is_listening && !st.is_paused {
+        crate::play_sound_if_enabled(&app, crate::sound::SoundEffect::MicOn);
+    }
+    st
 }
 
 #[tauri::command]
-pub fn stop_listening(state: State<'_, AppState>) -> PipelineStatus {
-    state.pipeline.stop_listening()
+pub fn stop_listening(app: AppHandle, state: State<'_, AppState>) -> PipelineStatus {
+    let prev = state.pipeline.status();
+    let was_live = prev.is_listening && !prev.is_paused;
+    let st = state.pipeline.stop_listening();
+    if was_live {
+        crate::play_sound_if_enabled(&app, crate::sound::SoundEffect::MicOff);
+    }
+    st
 }
 
 #[tauri::command]

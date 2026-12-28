@@ -7,11 +7,31 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::commands::AppState;
 use crate::domain::HudSettings;
 
-/// What a global shortcut does to the floating counter.
+/// What a global shortcut controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotkeyAction {
     ToggleVisible,
     ToggleLock,
+    ToggleMic,
+}
+
+fn validate_shortcuts(hud: &HudSettings) -> Result<(), String> {
+    let entries = [
+        hud.toggle_shortcut.trim(),
+        hud.lock_shortcut.trim(),
+        hud.mic_shortcut.trim(),
+    ];
+    for i in 0..entries.len() {
+        if entries[i].is_empty() {
+            continue;
+        }
+        for j in (i + 1)..entries.len() {
+            if entries[i] == entries[j] {
+                return Err("هذا الاختصار مستخدم للأمر الآخر. اختر اختصاراً مختلفاً.".to_string());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -30,7 +50,11 @@ impl HotkeyManager {
     pub fn start(app: AppHandle, hud: &HudSettings) -> Arc<Self> {
         #[cfg(target_os = "windows")]
         {
-            let shortcuts = [hud.toggle_shortcut.clone(), hud.lock_shortcut.clone()];
+            let shortcuts = [
+                hud.toggle_shortcut.clone(),
+                hud.lock_shortcut.clone(),
+                hud.mic_shortcut.clone(),
+            ];
             let (rebind_tx, rebind_rx) = bounded::<Rebind>(8);
             let (tid_tx, tid_rx) = bounded::<u32>(1);
 
@@ -57,14 +81,15 @@ impl HotkeyManager {
 
     /// Registers the shortcuts that differ. On an error the earlier shortcut keeps working.
     pub fn apply(&self, prev: &HudSettings, next: &HudSettings) -> Result<(), String> {
-        if !next.toggle_shortcut.is_empty() && next.toggle_shortcut == next.lock_shortcut {
-            return Err("هذا الاختصار مستخدم للأمر الآخر. اختر اختصاراً مختلفاً.".to_string());
-        }
+        validate_shortcuts(next)?;
         if prev.toggle_shortcut != next.toggle_shortcut {
             self.update_shortcut(HotkeyAction::ToggleVisible, &next.toggle_shortcut)?;
         }
         if prev.lock_shortcut != next.lock_shortcut {
             self.update_shortcut(HotkeyAction::ToggleLock, &next.lock_shortcut)?;
+        }
+        if prev.mic_shortcut != next.mic_shortcut {
+            self.update_shortcut(HotkeyAction::ToggleMic, &next.mic_shortcut)?;
         }
         Ok(())
     }
@@ -152,6 +177,7 @@ mod win_impl {
         match action {
             HotkeyAction::ToggleVisible => (1001, 1002),
             HotkeyAction::ToggleLock => (1003, 1004),
+            HotkeyAction::ToggleMic => (1005, 1006),
         }
     }
 
@@ -301,7 +327,7 @@ mod win_impl {
 
     pub fn run_hotkey_loop(
         app: AppHandle,
-        [mut visible, mut lock]: [String; 2],
+        [mut visible, mut lock, mut mic]: [String; 3],
         rebind_rx: Receiver<Rebind>,
         tid_tx: Sender<u32>,
     ) {
@@ -313,7 +339,11 @@ mod win_impl {
         let tid = unsafe { GetCurrentThreadId() };
         let _ = tid_tx.send(tid);
 
-        for (action, spec) in [(HotkeyAction::ToggleVisible, &visible), (HotkeyAction::ToggleLock, &lock)] {
+        for (action, spec) in [
+            (HotkeyAction::ToggleVisible, &visible),
+            (HotkeyAction::ToggleLock, &lock),
+            (HotkeyAction::ToggleMic, &mic),
+        ] {
             if let Err(err) = register(action, spec) {
                 eprintln!("[HOTKEY] {err}");
             }
@@ -325,16 +355,17 @@ mod win_impl {
                 break;
             }
             if msg.message == WM_HOTKEY {
-                if [1003, 1004].contains(&(msg.w_param as i32)) {
-                    toggle_hud_lock(&app);
-                } else {
-                    toggle_hud(&app);
+                match msg.w_param as i32 {
+                    1003 | 1004 => toggle_hud_lock(&app),
+                    1005 | 1006 => crate::toggle_mic(&app),
+                    _ => toggle_hud(&app),
                 }
             } else if msg.message == WM_APP_REBIND {
                 while let Ok((action, spec, reply)) = rebind_rx.try_recv() {
                     let current = match action {
                         HotkeyAction::ToggleVisible => &mut visible,
                         HotkeyAction::ToggleLock => &mut lock,
+                        HotkeyAction::ToggleMic => &mut mic,
                     };
                     let res = register(action, &spec);
                     if res.is_ok() {
@@ -347,10 +378,35 @@ mod win_impl {
             }
         }
 
-        for id in 1001..=1004 {
+        for id in 1001..=1006 {
             unsafe {
                 UnregisterHotKey(std::ptr::null_mut(), id);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_all_three_shortcuts_against_duplicates() {
+        let defaults = HudSettings::default();
+        assert_eq!(defaults.mic_shortcut, "Ctrl+Alt+2");
+        assert!(validate_shortcuts(&defaults).is_ok());
+
+        let mut dup_with_toggle = defaults.clone();
+        dup_with_toggle.mic_shortcut = dup_with_toggle.toggle_shortcut.clone();
+        assert!(validate_shortcuts(&dup_with_toggle).is_err());
+
+        let mut dup_with_lock = defaults.clone();
+        dup_with_lock.mic_shortcut = dup_with_lock.lock_shortcut.clone();
+        assert!(validate_shortcuts(&dup_with_lock).is_err());
+
+        let mut empty_allowed = defaults;
+        empty_allowed.toggle_shortcut.clear();
+        empty_allowed.mic_shortcut.clear();
+        assert!(validate_shortcuts(&empty_allowed).is_ok());
     }
 }

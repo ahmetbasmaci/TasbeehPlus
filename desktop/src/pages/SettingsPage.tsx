@@ -71,7 +71,7 @@ function HourSelect({ label, value, onChange }: { label: string; value: number; 
   );
 }
 
-type ShortcutKey = 'toggleShortcut' | 'lockShortcut';
+type ShortcutKey = 'toggleShortcut' | 'lockShortcut' | 'micShortcut';
 
 function ShortcutRow({ name, hud, patch }: { name: ShortcutKey; hud: HudSettings; patch: (next: Partial<HudSettings>) => void }) {
   const [recording, setRecording] = useState(false);
@@ -228,7 +228,16 @@ function AdvancedCard({ settings, patch }: { settings: AppSettings; patch: (next
           icon={RotateCcw}
           onClick={() => {
             const { microphoneDeviceIndex, hud } = settings;
-            patch({ ...DEFAULT_APP_SETTINGS, microphoneDeviceIndex, hud: { ...DEFAULT_HUD_SETTINGS, toggleShortcut: hud.toggleShortcut, lockShortcut: hud.lockShortcut } });
+            patch({
+              ...DEFAULT_APP_SETTINGS,
+              microphoneDeviceIndex,
+              hud: {
+                ...DEFAULT_HUD_SETTINGS,
+                toggleShortcut: hud.toggleShortcut,
+                lockShortcut: hud.lockShortcut,
+                micShortcut: hud.micShortcut,
+              },
+            });
             showNotice(text.resetDone);
           }}
         >
@@ -335,6 +344,7 @@ export function SettingsPage() {
       <Card title={text.shortcutsTitle} hint={text.shortcutsHint}>
         <ShortcutRow name="toggleShortcut" hud={settings.hud} patch={patchHud} />
         <ShortcutRow name="lockShortcut" hud={settings.hud} patch={patchHud} />
+        <ShortcutRow name="micShortcut" hud={settings.hud} patch={patchHud} />
       </Card>
 
       <Card title={text.appTitle}>
@@ -346,6 +356,9 @@ export function SettingsPage() {
         </SettingRow>
         <SettingRow title={text.startup} hint={text.startupHint}>
           <Switch label={text.startup} checked={settings.launchOnStartup} onChange={(launchOnStartup) => patch({ launchOnStartup })} />
+        </SettingRow>
+        <SettingRow title={text.sounds} hint={text.soundsHint}>
+          <Switch label={text.sounds} checked={settings.soundsEnabled} onChange={(soundsEnabled) => patch({ soundsEnabled })} />
         </SettingRow>
         <SettingRow title={APP_STRINGS.update.auto} hint={APP_STRINGS.update.autoHint}>
           {version && <Badge>{APP_STRINGS.update.version(version)}</Badge>}

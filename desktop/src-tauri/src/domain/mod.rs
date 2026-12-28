@@ -16,6 +16,14 @@ pub struct DhikrItem {
     pub created_at_utc: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DhikrVirtue {
+    pub summary: String,
+    pub hadith: String,
+    pub source: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DhikrSummary {
@@ -32,6 +40,7 @@ pub struct DhikrSummary {
     pub week_count: i64,
     pub month_count: i64,
     pub all_time_count: i64,
+    pub virtue: Option<DhikrVirtue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +62,7 @@ pub struct WirdProgress {
     pub progress_percent: f64,
     pub is_completed_today: bool,
     pub celebration_enabled: bool,
+    pub virtue: Option<DhikrVirtue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -266,6 +276,8 @@ pub struct HudSettings {
     pub toggle_shortcut: String,
     #[serde(default = "default_hud_lock_shortcut")]
     pub lock_shortcut: String,
+    #[serde(default = "default_mic_shortcut")]
+    pub mic_shortcut: String,
     #[serde(default)]
     pub custom_x: Option<f64>,
     #[serde(default)]
@@ -293,6 +305,9 @@ fn default_hud_shortcut() -> String {
 fn default_hud_lock_shortcut() -> String {
     "Ctrl+Alt+1".to_string()
 }
+fn default_mic_shortcut() -> String {
+    "Ctrl+Alt+2".to_string()
+}
 
 impl Default for HudSettings {
     fn default() -> Self {
@@ -309,6 +324,7 @@ impl Default for HudSettings {
             show_wirds: true,
             toggle_shortcut: default_hud_shortcut(),
             lock_shortcut: default_hud_lock_shortcut(),
+            mic_shortcut: default_mic_shortcut(),
             custom_x: None,
             custom_y: None,
         }
@@ -345,6 +361,8 @@ pub struct AppSettings {
     pub quiet_hours_end: u8,
     #[serde(default = "default_true")]
     pub celebrations_enabled: bool,
+    #[serde(default = "default_true")]
+    pub sounds_enabled: bool,
     #[serde(default = "default_true")]
     pub denoiser_enabled: bool,
     #[serde(default = "default_true")]
@@ -424,6 +442,7 @@ impl Default for AppSettings {
             quiet_hours_start: default_quiet_start(),
             quiet_hours_end: default_quiet_end(),
             celebrations_enabled: true,
+            sounds_enabled: true,
             denoiser_enabled: true,
             minimize_to_tray: true,
             launch_on_startup: true,

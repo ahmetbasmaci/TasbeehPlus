@@ -5,6 +5,7 @@ pub mod commands;
 pub mod config;
 pub mod domain;
 pub mod hotkey;
+pub mod sound;
 pub mod storage;
 pub mod updates;
 
@@ -54,11 +55,48 @@ pub fn show_overlay_window<T: serde::Serialize>(
     }
 }
 
+pub fn play_sound_if_enabled(app: &AppHandle, effect: sound::SoundEffect) {
+    let enabled = app
+        .try_state::<AppState>()
+        .and_then(|state| state.db.get_settings().ok())
+        .map(|s| s.sounds_enabled)
+        .unwrap_or(true);
+    if enabled {
+        sound::play(effect);
+    }
+}
+
+pub fn toggle_mic(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let st = state.pipeline.status();
+    if !st.models_ready {
+        return;
+    }
+    if st.is_listening && !st.is_paused {
+        state.pipeline.stop_listening();
+        play_sound_if_enabled(app, sound::SoundEffect::MicOff);
+    } else if st.is_listening {
+        state.pipeline.resume_listening();
+        play_sound_if_enabled(app, sound::SoundEffect::MicOn);
+    } else if state.pipeline.start_listening().is_ok() {
+        play_sound_if_enabled(app, sound::SoundEffect::MicOn);
+    }
+}
+
 pub fn show_reminder_overlay(app: &AppHandle, payload: &ReminderPayload) {
+    play_sound_if_enabled(app, sound::SoundEffect::Reminder);
     show_overlay_window(app, "tasbeeh://overlay-reminder", payload, 420.0, 230.0);
 }
 
 pub fn show_celebration_overlay(app: &AppHandle, payload: &CelebrationPayload) {
+    let effect = if payload.all_wirds_completed {
+        sound::SoundEffect::AllWirdsComplete
+    } else {
+        sound::SoundEffect::WirdComplete
+    };
+    play_sound_if_enabled(app, effect);
     show_overlay_window(app, "tasbeeh://overlay-celebration", payload, 450.0, 310.0);
 }
 
@@ -233,12 +271,23 @@ pub fn run() {
                     "toggle_hud_lock" => hotkey::toggle_hud_lock(app),
                     "toggle" => {
                         let st = pipeline_tray.status();
+                        if !st.models_ready {
+                            return;
+                        }
                         if !st.is_listening {
-                            let _ = pipeline_tray.start_listening();
+                            if pipeline_tray.start_listening().is_ok() {
+                                play_sound_if_enabled(app, sound::SoundEffect::MicOn);
+                            }
                         } else if st.is_paused {
-                            let _ = pipeline_tray.resume_listening();
+                            let next = pipeline_tray.resume_listening();
+                            if next.is_listening && !next.is_paused {
+                                play_sound_if_enabled(app, sound::SoundEffect::MicOn);
+                            }
                         } else {
-                            let _ = pipeline_tray.pause_listening();
+                            let next = pipeline_tray.pause_listening();
+                            if next.is_paused {
+                                play_sound_if_enabled(app, sound::SoundEffect::MicOff);
+                            }
                         }
                     }
                     "quit" => {

@@ -11,6 +11,7 @@ import type { DashboardSnapshot, HudSettings, PipelineStatus, RecognitionEvent, 
 
 const text = APP_STRINGS.hud;
 const ZOOM = { sm: 0.88, md: 1, lg: 1.14 };
+const withShortcut = (label: string, shortcut: string) => (shortcut.trim() ? `${label} (${shortcut.trim()})` : label);
 
 /** What the line under the header says for a few seconds after something was heard. */
 interface Flash {
@@ -165,7 +166,7 @@ export function HudPage() {
           <IconButton
             size="sm"
             icon={live ? Mic : MicOff}
-            label={live ? text.micOff : text.micOn}
+            label={withShortcut(live ? text.micOff : text.micOn, hud.micShortcut)}
             disabled={!status?.modelsReady}
             onClick={() => void toggleMic()}
           />
@@ -181,7 +182,7 @@ export function HudPage() {
               onClick={() => void tauriBridge.toggleHudCollapse()}
             />
           )}
-          <IconButton size="sm" icon={Lock} label={text.lock} onClick={() => void tauriBridge.lockHudCurrentPosition()} />
+          <IconButton size="sm" icon={Lock} label={withShortcut(text.lock, hud.lockShortcut)} onClick={() => void tauriBridge.lockHudCurrentPosition()} />
         </div>
       )}
     </div>

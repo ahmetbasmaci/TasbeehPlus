@@ -55,6 +55,7 @@ export const DEFAULT_HUD_SETTINGS = {
   showWirds: true,
   toggleShortcut: 'Ctrl+Alt+0',
   lockShortcut: 'Ctrl+Alt+1',
+  micShortcut: 'Ctrl+Alt+2',
   customX: null,
   customY: null,
 };
@@ -72,6 +73,7 @@ export const DEFAULT_APP_SETTINGS = {
   quietHoursStart: 22,
   quietHoursEnd: 7,
   celebrationsEnabled: true,
+  soundsEnabled: true,
   denoiserEnabled: true,
   minimizeToTray: true,
   launchOnStartup: true,

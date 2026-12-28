@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { BookOpenCheck, Check, Plus, Undo2 } from 'lucide-react';
+import { BookOpen, BookOpenCheck, Check, Plus, Undo2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { isLive, ListenButton } from '../components/ListenControl';
+import { VirtueDialog } from '../components/VirtueDialog';
 import {
   Badge,
   BeadRing,
@@ -26,9 +27,20 @@ function Stage({ wird, heard }: { wird: WirdProgress; heard: RecognitionEvent | 
   const level = useTasbeehStore((s) => s.audioLevel);
   const live = useTasbeehStore((s) => isLive(s.status));
   const { incrementManual, undoLast } = useTasbeehStore.getState();
+  const [showVirtue, setShowVirtue] = useState(false);
   return (
     <section className="flex flex-col items-center gap-5 lg:col-span-3" aria-label={wird.dhikrName}>
-      <h1 className="text-center font-dhikr text-dhikr-lg font-bold text-balance text-ink">{wird.dhikrName}</h1>
+      <div className="flex flex-col items-center gap-2">
+        <h1 className="text-center font-dhikr text-dhikr-lg font-bold text-balance text-ink">{wird.dhikrName}</h1>
+        {wird.virtue && (
+          <div className="flex flex-col items-center gap-1">
+            <p className="max-w-lg text-center text-body text-ink-2">{wird.virtue.summary}</p>
+            <Button variant="quiet" size="sm" icon={BookOpen} onClick={() => setShowVirtue(true)}>
+              {APP_STRINGS.virtue.button}
+            </Button>
+          </div>
+        )}
+      </div>
       <BeadRing value={wird.todayCount} target={wird.dailyTarget} level={level} live={live}>
         <p
           key={wird.todayCount}
@@ -55,6 +67,9 @@ function Stage({ wird, heard }: { wird: WirdProgress; heard: RecognitionEvent | 
         </Button>
       </div>
       <LastHeard event={heard} />
+      {showVirtue && wird.virtue && (
+        <VirtueDialog dhikrName={wird.dhikrName} virtue={wird.virtue} onClose={() => setShowVirtue(false)} />
+      )}
     </section>
   );
 }

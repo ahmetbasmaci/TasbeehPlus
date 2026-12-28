@@ -48,7 +48,7 @@ export function Welcome() {
   ];
   const last = step === pictures.length - 1;
   const { title, body } = text.steps[step];
-  const shortcuts = [settings.hud.toggleShortcut, settings.hud.lockShortcut] as const;
+  const shortcuts = [settings.hud.toggleShortcut, settings.hud.lockShortcut, settings.hud.micShortcut] as const;
 
   return (
     <div role="dialog" aria-modal aria-label={text.label} className="fixed inset-0 z-50 flex flex-col bg-canvas p-8">

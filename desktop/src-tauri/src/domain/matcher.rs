@@ -266,6 +266,10 @@ fn semantic_meaning_aliases(dhikr_key: &str) -> &'static [&'static str] {
             // Fast repetition swallows the opening "لا".
             "اله الا الله",
         ],
+        "tahlil_complete" => &[
+            "لا اله الا الله وحده لا شريك له له الملك وله الحمد وهو على كل شيء قدير",
+            "لا اله الا الله وحده لا شريك له له الملك وله الحمد يحيي ويميت وهو على كل شيء قدير",
+        ],
         "subhanallah" => &[
             "سبحان الله",
             "سبحان الله وبحمده",
@@ -313,6 +317,7 @@ fn semantic_meaning_aliases(dhikr_key: &str) -> &'static [&'static str] {
 const BUILT_IN_KEYS: &[&str] = &[
     "astaghfirullah",
     "la_ilaha_illa_allah",
+    "tahlil_complete",
     "subhanallah",
     "alhamdulillah",
     "allahuakbar",
@@ -586,14 +591,20 @@ pub fn match_dhikr_spans(
     let mut choice: Vec<Option<(usize, usize, f32)>> = vec![None; n];
     for i in (0..n).rev() {
         best_value[i] = best_value[i + 1];
-        for win_len in 1..=(n - i).min(max_pattern_len + 1) {
+        for win_len in 1..=(n - i).min(max_pattern_len + 2) {
             let slice = &input_tokens[i..i + win_len];
             let text = slice.join(" ");
             let is_filler = is_casual_filler_window(&text);
             for (p_idx, pattern) in patterns.iter().enumerate() {
                 let p_len = pattern.tokens.len();
-                let allowed = win_len == p_len
-                    || (p_len > 1 && (win_len + 1 == p_len || win_len == p_len + 1));
+                let max_diff = if p_len >= 8 {
+                    2
+                } else if p_len > 1 {
+                    1
+                } else {
+                    0
+                };
+                let allowed = win_len.abs_diff(p_len) <= max_diff;
                 if !allowed {
                     continue;
                 }
@@ -797,9 +808,10 @@ fn compute_hybrid_similarity(
     if pattern_tokens.len() >= 2 && window_tokens.len() < pattern_tokens.len() && phonetic_sim < 0.84 {
         return 0.0;
     }
-    // Guard 3: +1 token window only when Whisper split one word, never when swallowing an adjacent word
+    // Guard 3: Allow extra tokens only when ASR split words, never when swallowing adjacent speech
+    let max_extra = if pattern_tokens.len() >= 8 { 4 } else { 2 };
     if window_tokens.len() > pattern_tokens.len()
-        && clean_window.chars().count() > pattern_text.chars().count() + 2
+        && clean_window.chars().count() > pattern_text.chars().count() + max_extra
     {
         return 0.0;
     }
@@ -1045,5 +1057,34 @@ mod tests {
         assert_eq!(count("أستغفر الله وأتوب إليه أستغفر الله وأتوب إليه"), 2);
         assert_eq!(count("أستغفر الله أستغفر الله العظيم وأتوب إليه أستغفر الله"), 3);
         assert_eq!(count("لا إله إلا الله وحده لا شريك له لا إله إلا الله"), 2);
+    }
+
+    #[test]
+    fn tahlil_complete_matches_full_phrase_and_ignores_short_tahlil() {
+        let full = "لا إله إلا الله وحده لا شريك له له الملك وله الحمد وهو على كل شيء قدير";
+        let dhikrs = vec![DhikrItem {
+            id: 10,
+            key: "tahlil_complete".into(),
+            display_name: full.into(),
+            canonical_phrase: full.into(),
+            aliases: vec![],
+            is_custom: false,
+            is_enabled: true,
+            created_at_utc: String::new(),
+        }];
+
+        let once = match_dhikrs(full, &dhikrs, 0.76);
+        assert_eq!(once.iter().map(|h| (h.dhikr_id, h.count)).collect::<Vec<_>>(), vec![(10, 1)]);
+
+        let twice = match_dhikrs(&format!("{full} {full}"), &dhikrs, 0.76);
+        assert_eq!(twice.iter().map(|h| (h.dhikr_id, h.count)).collect::<Vec<_>>(), vec![(10, 2)]);
+
+        // Tolerates up to 2 ASR word merges/splits in the 14-word phrase.
+        let split_merged = "لا اله الا الله وحده لا شريك له لهالملك وله الحمد وهو على كل شيئ قد ير";
+        let tolerant = match_dhikrs(split_merged, &dhikrs, 0.76);
+        assert_eq!(tolerant.iter().map(|h| (h.dhikr_id, h.count)).collect::<Vec<_>>(), vec![(10, 1)]);
+
+        let short = match_dhikrs("لا إله إلا الله", &dhikrs, 0.76);
+        assert!(short.is_empty(), "Short tahlil must not count as full tahlil: {short:?}");
     }
 }

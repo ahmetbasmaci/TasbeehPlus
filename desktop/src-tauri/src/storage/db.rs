@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::domain::catalog::{DAILY_DHIKRS, DEFAULT_DAILY_TARGET, OTHER_DHIKRS};
+use crate::domain::catalog::{lookup_virtue, DAILY_DHIKRS, DEFAULT_DAILY_TARGET, OTHER_DHIKRS};
 use crate::domain::matcher::normalize_arabic;
 use crate::domain::{
     AppSettings, CelebrationPayload, ChartBucket, DailyPoint, DashboardSnapshot, DhikrItem,
@@ -75,6 +75,19 @@ impl Database {
                 [],
             )?;
             conn.pragma_update(None, "user_version", 3)?;
+        }
+        if version < 4 {
+            conn.execute(
+                "UPDATE app_settings SET settings_json = json_set(settings_json, '$.soundsEnabled', json('true'))
+                 WHERE id = 1 AND json_extract(settings_json, '$.soundsEnabled') IS NULL;",
+                [],
+            )?;
+            conn.execute(
+                "UPDATE app_settings SET settings_json = json_set(settings_json, '$.hud.micShortcut', 'Ctrl+Alt+2')
+                 WHERE id = 1 AND json_extract(settings_json, '$.hud.micShortcut') IS NULL;",
+                [],
+            )?;
+            conn.pragma_update(None, "user_version", 4)?;
         }
         Ok(())
     }
@@ -729,6 +742,7 @@ impl Database {
             month_total += m;
             all_time_total += a;
             summaries.push(DhikrSummary {
+                virtue: lookup_virtue(&d.key, &d.canonical_phrase, &d.display_name),
                 id: d.id,
                 key: d.key,
                 display_name: d.display_name,
@@ -790,6 +804,7 @@ impl Database {
                     elapsed
                 };
                 Ok(WirdProgress {
+                    virtue: lookup_virtue(&dhikr_key, &canonical_phrase, &dhikr_name),
                     goal_id,
                     dhikr_id,
                     dhikr_key,
@@ -1517,5 +1532,62 @@ mod tests {
         let reopened = Database::open(&db.path).unwrap().get_settings().unwrap();
         assert!(reopened.onboarded);
         assert!(reopened.launch_on_startup);
+    }
+
+    #[test]
+    fn default_wirds_match_catalog_order_and_include_virtues() {
+        let db = temp_db("virtues_defaults");
+        let snapshot = db.get_dashboard_snapshot().unwrap();
+        let names: Vec<&str> = snapshot.wirds.iter().map(|w| w.dhikr_name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "أستغفر الله وأتوب إليه",
+                "سبحان الله وبحمده",
+                "لا حول ولا قوة إلا بالله",
+                "لا إله إلا الله وحده لا شريك له له الملك وله الحمد وهو على كل شيء قدير",
+                "اللهم صل وسلم على نبينا محمد",
+            ]
+        );
+        assert!(snapshot.wirds.iter().all(|w| w.daily_target == 100));
+        assert!(snapshot.wirds.iter().all(|w| {
+            w.virtue
+                .as_ref()
+                .is_some_and(|v| !v.summary.is_empty() && !v.hadith.is_empty() && !v.source.is_empty())
+        }));
+    }
+
+    #[test]
+    fn custom_entry_matching_full_tahlil_gets_its_virtue() {
+        let phrase = "لا إله إلا الله وحده لا شريك له له الملك وله الحمد وهو على كل شيء قدير";
+        let virtue = lookup_virtue("custom_12345", phrase, phrase);
+        assert!(virtue.is_some_and(|v| v.source.contains("البخاري") && v.source.contains("مسلم")));
+    }
+
+    #[test]
+    fn migration_v3_to_v4_adds_sounds_and_mic_shortcut_without_overwriting_choices() {
+        let db = temp_db("migrate_v4");
+        let conn = db.connect().unwrap();
+        conn.execute(
+            "UPDATE app_settings SET settings_json = '{\"hud\":{\"toggleShortcut\":\"Ctrl+Alt+0\",\"lockShortcut\":\"Ctrl+Alt+1\"}}' WHERE id = 1;",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        drop(conn);
+
+        let migrated = Database::open(&db.path).unwrap().get_settings().unwrap();
+        assert!(migrated.sounds_enabled);
+        assert_eq!(migrated.hud.mic_shortcut, "Ctrl+Alt+2");
+
+        let mut custom = migrated;
+        custom.sounds_enabled = false;
+        custom.hud.mic_shortcut = "Ctrl+Shift+M".to_string();
+        Database::open(&db.path).unwrap().save_settings(&custom).unwrap();
+        db.connect().unwrap().pragma_update(None, "user_version", 3).unwrap();
+
+        let reopened = Database::open(&db.path).unwrap().get_settings().unwrap();
+        assert!(!reopened.sounds_enabled);
+        assert_eq!(reopened.hud.mic_shortcut, "Ctrl+Shift+M");
     }
 }
