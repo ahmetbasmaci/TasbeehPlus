@@ -19,6 +19,7 @@ import type {
   PipelineStatus,
   RecognitionEvent,
   ReminderPayload,
+  UpdateState,
 } from './types/models';
 
 function MainAppCoordinator() {
@@ -37,6 +38,7 @@ function MainAppCoordinator() {
     setEnrollProgress,
     setSnapshot,
     setUpdateReady,
+    setUpdateState,
   } = useTasbeehStore.getState();
 
   useEffect(() => {
@@ -54,6 +56,7 @@ function MainAppCoordinator() {
       tauriBridge.onEvent<number>(TAURI_EVENTS.ENROLL_PROGRESS, setEnrollProgress),
       tauriBridge.onEvent<DashboardSnapshot>(TAURI_EVENTS.SNAPSHOT_UPDATED, setSnapshot),
       tauriBridge.onEvent<string>(TAURI_EVENTS.UPDATE_READY, setUpdateReady),
+      tauriBridge.onEvent<UpdateState>(TAURI_EVENTS.UPDATE_STATE, setUpdateState),
     ]);
 
     return () => {
@@ -71,6 +74,7 @@ function MainAppCoordinator() {
     setEnrollProgress,
     setSnapshot,
     setUpdateReady,
+    setUpdateState,
   ]);
 
   return (

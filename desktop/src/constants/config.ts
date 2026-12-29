@@ -22,6 +22,7 @@ export const TAURI_EVENTS = {
   SETTINGS_UPDATED: 'tasbeeh://settings-updated',
   ENROLL_PROGRESS: 'tasbeeh://enroll-progress',
   UPDATE_READY: 'tasbeeh://update-ready',
+  UPDATE_STATE: 'tasbeeh://update-state',
 } as const;
 
 export const ENGINE_MODES = { ACCURATE: 'pro_hybrid', FAST: 'fastconformer' } as const;
@@ -61,6 +62,7 @@ export const DEFAULT_HUD_SETTINGS = {
 };
 
 export const DEFAULT_APP_SETTINGS = {
+  microphoneDeviceName: null as string | null,
   engineMode: ENGINE_MODES.ACCURATE,
   speakerVerificationEnabled: true,
   speakerThreshold: 0.48,

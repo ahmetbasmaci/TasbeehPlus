@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Keyboard, Mic, RotateCcw } from 'lucide-react';
+import { Download, FolderOpen, Keyboard, MessageSquare, Mic, RefreshCw, RotateCcw, Upload } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { MicTest } from '../components/MicTest';
 import {
   Badge,
   Button,
   Card,
+  Dialog,
   Disclosure,
   PageHeader,
   Segmented,
@@ -54,6 +55,11 @@ const TINTS: { value: HudAccent; label: string }[] = [
   { value: 'emerald', label: text.tintEmerald },
   { value: 'gold', label: text.tintGold },
   { value: 'obsidian', label: text.tintObsidian },
+];
+const REMINDER_PACES = [
+  { value: 2, label: text.reminderFast },
+  { value: 1, label: text.reminderMedium },
+  { value: 0, label: text.reminderSlow },
 ];
 
 const percent = (v: number) => `${Math.round(v * 100)}%`;
@@ -227,10 +233,11 @@ function AdvancedCard({ settings, patch }: { settings: AppSettings; patch: (next
         <Button
           icon={RotateCcw}
           onClick={() => {
-            const { microphoneDeviceIndex, hud } = settings;
+            const { microphoneDeviceIndex, microphoneDeviceName, hud } = settings;
             patch({
               ...DEFAULT_APP_SETTINGS,
               microphoneDeviceIndex,
+              microphoneDeviceName,
               hud: {
                 ...DEFAULT_HUD_SETTINGS,
                 toggleShortcut: hud.toggleShortcut,
@@ -254,10 +261,20 @@ export function SettingsPage() {
   const settings = useTasbeehStore((s) => s.settings);
   const microphones = useTasbeehStore((s) => s.microphones);
   const hasVoice = useTasbeehStore((s) => s.status.hasVoiceProfile);
-  const version = useTasbeehStore((s) => s.update?.currentVersion);
+  const update = useTasbeehStore((s) => s.update);
+  const version = update?.currentVersion;
   const accurateAvailable = useTasbeehStore((s) => s.status.accurateAvailable);
-  const { saveSettings, updateHudSettings, refreshMicrophones } = useTasbeehStore.getState();
+  const {
+    saveSettings,
+    updateHudSettings,
+    refreshMicrophones,
+    checkForUpdates,
+    exportBackup,
+    importBackup,
+  } = useTasbeehStore.getState();
   const [testing, setTesting] = useState(false);
+  const [confirmingRestore, setConfirmingRestore] = useState(false);
+  const isBusyUpdating = update?.status === 'checking' || update?.status === 'downloading';
 
   useEffect(() => {
     void refreshMicrophones();
@@ -277,11 +294,12 @@ export function SettingsPage() {
             label={text.microphone}
             hideLabel
             className="w-72"
-            value={settings.microphoneDeviceIndex}
-            onChange={(e) => patch({ microphoneDeviceIndex: Number(e.target.value) })}
+            value={settings.microphoneDeviceName ?? ''}
+            onChange={(e) => patch({ microphoneDeviceName: e.target.value || null })}
           >
+            <option value="">{text.microphoneSystemDefault}</option>
             {microphones.map((m) => (
-              <option key={m.index} value={m.index}>
+              <option key={`${m.name}-${m.index}`} value={m.name}>
                 {m.name} {m.isDefault && text.microphoneDefault}
               </option>
             ))}
@@ -317,15 +335,25 @@ export function SettingsPage() {
           <Switch label={text.reminders} checked={settings.remindersEnabled} onChange={(remindersEnabled) => patch({ remindersEnabled })} />
         </SettingRow>
         {settings.remindersEnabled && (
-          <SettingRow title={text.quiet}>
-            {settings.quietHoursEnabled && (
-              <>
-                <HourSelect label={text.quietFrom} value={settings.quietHoursStart} onChange={(quietHoursStart) => patch({ quietHoursStart })} />
-                <HourSelect label={text.quietTo} value={settings.quietHoursEnd} onChange={(quietHoursEnd) => patch({ quietHoursEnd })} />
-              </>
-            )}
-            <Switch label={text.quiet} checked={settings.quietHoursEnabled} onChange={(quietHoursEnabled) => patch({ quietHoursEnabled })} />
-          </SettingRow>
+          <>
+            <SettingRow title={text.reminderEvery}>
+              <Segmented
+                label={text.reminderEvery}
+                value={settings.reminderPriority}
+                options={REMINDER_PACES}
+                onChange={(reminderPriority) => patch({ reminderPriority })}
+              />
+            </SettingRow>
+            <SettingRow title={text.quiet}>
+              {settings.quietHoursEnabled && (
+                <>
+                  <HourSelect label={text.quietFrom} value={settings.quietHoursStart} onChange={(quietHoursStart) => patch({ quietHoursStart })} />
+                  <HourSelect label={text.quietTo} value={settings.quietHoursEnd} onChange={(quietHoursEnd) => patch({ quietHoursEnd })} />
+                </>
+              )}
+              <Switch label={text.quiet} checked={settings.quietHoursEnabled} onChange={(quietHoursEnabled) => patch({ quietHoursEnabled })} />
+            </SettingRow>
+          </>
         )}
         <SettingRow title={text.celebrations}>
           <Button size="sm" variant="quiet" onClick={() => void tauriBridge.previewCelebrationOverlay().catch(fail)}>
@@ -362,6 +390,19 @@ export function SettingsPage() {
         </SettingRow>
         <SettingRow title={APP_STRINGS.update.auto} hint={APP_STRINGS.update.autoHint}>
           {version && <Badge>{APP_STRINGS.update.version(version)}</Badge>}
+          {update?.status === 'checking' && <Badge>{APP_STRINGS.update.checking}</Badge>}
+          {update?.status === 'downloading' && (
+            <Badge tone="accent">
+              {APP_STRINGS.update.downloading(update.availableVersion ?? '', update.progressPercent)}
+            </Badge>
+          )}
+          {update?.status === 'up_to_date' && <Badge tone="done">{APP_STRINGS.update.upToDate}</Badge>}
+          {update?.status === 'error' && (
+            <Badge tone="danger">{update.errorMessage ?? APP_STRINGS.update.failed}</Badge>
+          )}
+          <Button size="sm" variant="quiet" icon={RefreshCw} disabled={isBusyUpdating} onClick={() => void checkForUpdates()}>
+            {APP_STRINGS.update.checkNow}
+          </Button>
           <Switch label={APP_STRINGS.update.auto} checked={settings.autoUpdate} onChange={(autoUpdate) => patch({ autoUpdate })} />
         </SettingRow>
         <SettingRow title={text.welcome}>
@@ -371,8 +412,42 @@ export function SettingsPage() {
         </SettingRow>
       </Card>
 
+      <Card title={text.dataTitle}>
+        <SettingRow title={text.backupTitle} hint={text.backupHint}>
+          <Button size="sm" icon={Download} onClick={() => void exportBackup()}>
+            {text.backupExport}
+          </Button>
+          <Button size="sm" icon={Upload} onClick={() => setConfirmingRestore(true)}>
+            {text.backupImport}
+          </Button>
+        </SettingRow>
+        <SettingRow title={text.supportTitle} hint={text.supportHint}>
+          <Button size="sm" variant="quiet" icon={FolderOpen} onClick={() => void tauriBridge.openLogsFolder().catch(fail)}>
+            {text.openLogs}
+          </Button>
+          <Button size="sm" variant="quiet" icon={MessageSquare} onClick={() => void tauriBridge.openIssuePage().catch(fail)}>
+            {text.reportIssue}
+          </Button>
+        </SettingRow>
+      </Card>
+
       <AdvancedCard settings={settings} patch={patch} />
       {testing && <MicTest onClose={() => setTesting(false)} />}
+      {confirmingRestore && (
+        <Dialog title={text.backupImport} onClose={() => setConfirmingRestore(false)}>
+          <p className="mb-5 text-body text-ink-2">{text.backupImportQuestion}</p>
+          <Button
+            variant="primary"
+            icon={Upload}
+            onClick={() => {
+              setConfirmingRestore(false);
+              void importBackup();
+            }}
+          >
+            {text.backupImportConfirm}
+          </Button>
+        </Dialog>
+      )}
     </>
   );
 }

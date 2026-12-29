@@ -4,7 +4,7 @@ import { APP_ROUTES, UI_LIMITS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
 import { useTasbeehStore } from '../store/useTasbeehStore';
 import { ListenControl } from './ListenControl';
-import { Alert, Button, cx, Notice, Toast } from './ui';
+import { Alert, Button, cx, Notice, ProgressBar, Toast } from './ui';
 import { Welcome } from './Welcome';
 import { CelebrationCard, ReminderCard } from './WirdCards';
 
@@ -19,25 +19,39 @@ const NAV_ITEMS = [
 const updateText = APP_STRINGS.update;
 
 function UpdateNotice() {
-  const ready = useTasbeehStore((s) => s.update?.readyVersion);
+  const update = useTasbeehStore((s) => s.update);
   const updating = useTasbeehStore((s) => s.isUpdating);
   const install = useTasbeehStore((s) => s.installUpdate);
-  if (!ready) return null;
-  return (
-    <Notice
-      title={updateText.ready}
-      hint={updateText.hint}
-      action={
-        <Button size="sm" icon={Download} disabled={updating} onClick={() => void install()}>
-          {updating ? updateText.installing : updateText.install}
-        </Button>
-      }
-    />
-  );
+  if (!update) return null;
+  if (update.readyVersion) {
+    return (
+      <Notice
+        title={updateText.readyVersion(update.readyVersion)}
+        hint={updateText.hint}
+        action={
+          <Button size="sm" icon={Download} disabled={updating} onClick={() => void install()}>
+            {updating ? updateText.installing : updateText.install}
+          </Button>
+        }
+      />
+    );
+  }
+  if (update.status === 'downloading') {
+    const label = updateText.downloading(update.availableVersion ?? '', update.progressPercent);
+    return (
+      <Notice
+        title={label}
+        hint={updateText.hint}
+        action={<ProgressBar plain value={update.progressPercent ?? 0} target={100} label={label} />}
+      />
+    );
+  }
+  return null;
 }
 
 function Sidebar() {
   const counterOn = useTasbeehStore((s) => s.settings?.hud.enabled ?? false);
+  const version = useTasbeehStore((s) => s.update?.currentVersion);
   const toggleHud = useTasbeehStore((s) => s.toggleHud);
   return (
     <aside className="flex w-60 shrink-0 flex-col gap-3 border-e border-line bg-surface p-4">
@@ -65,6 +79,7 @@ function Sidebar() {
         {counterOn ? APP_STRINGS.actions.hideCounter : APP_STRINGS.actions.showCounter}
       </Button>
       <ListenControl />
+      {version && <p className="text-center text-caption text-ink-3 tabular-nums">{updateText.version(version)}</p>}
     </aside>
   );
 }

@@ -345,7 +345,7 @@ mod win_impl {
             (HotkeyAction::ToggleMic, &mic),
         ] {
             if let Err(err) = register(action, spec) {
-                eprintln!("[HOTKEY] {err}");
+                crate::logger::log("HOTKEY", &err);
             }
         }
 

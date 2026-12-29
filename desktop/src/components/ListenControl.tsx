@@ -8,6 +8,7 @@ export const isLive = (status: PipelineStatus) => status.isListening && !status.
 
 export function statusText(status: PipelineStatus): string {
   if (!status.modelsReady) return APP_STRINGS.status.loading;
+  if (status.isReconnecting) return APP_STRINGS.status.reconnecting;
   if (isLive(status)) return APP_STRINGS.status.listening;
   return status.isListening ? APP_STRINGS.status.paused : APP_STRINGS.status.stopped;
 }

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 pub struct AppPaths {
     pub project_root: PathBuf,
     pub database_path: PathBuf,
+    pub logs_dir: PathBuf,
     pub ten_vad_model: PathBuf,
     pub vad_model: PathBuf,
     pub gtcrn_model: PathBuf,
@@ -27,6 +28,11 @@ impl AppPaths {
     pub fn discover() -> Self {
         let root = find_project_root();
         let data_dir = resolve_data_dir(&root);
+        let logs_dir = if data_dir == root.join("data") {
+            data_dir.join("logs")
+        } else {
+            data_dir.parent().unwrap_or(&data_dir).join("logs")
+        };
 
         let sherpa_cpu = root
             .join("models")
@@ -45,6 +51,7 @@ impl AppPaths {
 
         Self {
             database_path: data_dir.join("tasbeehplus.db"),
+            logs_dir,
             ten_vad_model: root.join("models").join("vad").join("ten-vad.onnx"),
             vad_model: root.join("models").join("vad").join("silero_vad.onnx"),
             gtcrn_model: root.join("models").join("denoiser").join("gtcrn_simple.onnx"),

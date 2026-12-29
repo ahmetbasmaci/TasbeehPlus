@@ -1,23 +1,37 @@
 import { useState, type ReactNode } from 'react';
-import { Mic } from 'lucide-react';
+import { Check, Mic } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { APP_ROUTES } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
 import { useTasbeehStore } from '../store/useTasbeehStore';
 import { CountingRing, SampleWirds } from './Samples';
-import { Button, HudFrame, LevelMeter, StepDots } from './ui';
+import { Badge, Button, HudFrame, LevelMeter, StepDots } from './ui';
 
 const text = APP_STRINGS.welcome;
 
 function Listening() {
   const level = useTasbeehStore((s) => s.audioLevel);
+  const feed = useTasbeehStore((s) => s.liveFeed);
+  const [since] = useState(() => feed[0]);
+  const start = since ? feed.indexOf(since) : -1;
+  const fresh = start < 0 ? feed : feed.slice(0, start);
+  const heard = fresh.find((ev) => ev.hits.length > 0);
+  const lead = heard?.hits[0];
+  const count = heard ? heard.hits.reduce((sum, h) => sum + h.count, 0) : 0;
   return (
-    <div className="flex flex-col items-center gap-6">
+    <div className="flex flex-col items-center gap-5">
       <span className="flex size-24 items-center justify-center rounded-pill bg-accent-soft text-accent">
         <Mic className="size-10" strokeWidth={1.6} aria-hidden />
       </span>
       <LevelMeter level={Math.max(0.25, level)} live />
       <p className="font-dhikr text-dhikr-lg font-bold text-ink">{text.voiceSample}</p>
+      {lead ? (
+        <Badge tone="done" icon={Check}>
+          {text.tryHeard(lead.displayName, count)}
+        </Badge>
+      ) : (
+        <p className="text-caption text-ink-2">{text.tryHint}</p>
+      )}
     </div>
   );
 }

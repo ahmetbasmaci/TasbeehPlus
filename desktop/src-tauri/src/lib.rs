@@ -4,7 +4,10 @@ pub mod autostart;
 pub mod commands;
 pub mod config;
 pub mod domain;
+pub mod file_dialog;
 pub mod hotkey;
+pub mod logger;
+pub mod single_instance;
 pub mod sound;
 pub mod storage;
 pub mod updates;
@@ -21,7 +24,7 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WindowEve
 use crate::audio::pipeline::AudioPipeline;
 use crate::commands::AppState;
 use crate::config::AppPaths;
-use crate::domain::{CelebrationPayload, HudSettings, ReminderPayload};
+use crate::domain::{CelebrationPayload, HudSettings, PipelineStatus, ReminderPayload};
 use crate::storage::db::Database;
 
 /// The floating counter shows this many wirds and scrolls the rest, so it never grows with the list.
@@ -185,6 +188,24 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
+pub fn sync_tray_tooltip(app: &AppHandle, status: &PipelineStatus) {
+    let Some(tray) = app.tray_by_id("main-tray") else {
+        return;
+    };
+    let tooltip = if !status.models_ready {
+        "تسبيح بلس — يتجهّز…"
+    } else if status.is_reconnecting {
+        "تسبيح بلس — جاري إعادة توصيل المايك…"
+    } else if status.is_listening && !status.is_paused {
+        "تسبيح بلس — يستمع الآن"
+    } else if status.is_listening {
+        "تسبيح بلس — متوقف مؤقتاً"
+    } else {
+        "تسبيح بلس — المايك مغلق"
+    };
+    let _ = tray.set_tooltip(Some(tooltip));
+}
+
 fn prepend_runtime_path(paths: &AppPaths) {
     if paths.sherpa_lib_dir.exists() {
         let mut new_paths = vec![paths.sherpa_lib_dir.clone()];
@@ -199,6 +220,14 @@ fn prepend_runtime_path(paths: &AppPaths) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let paths = AppPaths::discover();
+    logger::init(paths.logs_dir.clone());
+    logger::log("APP", &format!("Starting TasbeehPlus v{}", env!("CARGO_PKG_VERSION")));
+
+    let Some(_instance_guard) = single_instance::acquire_or_focus_existing() else {
+        logger::log("INSTANCE", "Another instance is already running; focusing existing window");
+        return;
+    };
+
     prepend_runtime_path(&paths);
 
     let db = Database::open(&paths.database_path)
@@ -206,15 +235,17 @@ pub fn run() {
 
     let db_for_setup = db.clone();
     let paths_for_setup = paths.clone();
+    let started_from_autostart = std::env::args().any(|a| a == "--autostart");
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let handle = app.handle().clone();
+            single_instance::start_activation_listener(handle.clone());
             let pipeline = AudioPipeline::new(paths_for_setup.clone(), db_for_setup.clone(), handle.clone())?;
             let startup_settings = db_for_setup.get_settings().unwrap_or_default();
             if let Err(err) = autostart::sync(startup_settings.launch_on_startup) {
-                eprintln!("[AUTOSTART] {err}");
+                logger::log("AUTOSTART", &err);
             }
             let hotkeys = hotkey::HotkeyManager::start(
                 handle.clone(),
@@ -261,9 +292,9 @@ pub fn run() {
             )?;
 
             let pipeline_tray = Arc::clone(&pipeline);
-            let _tray = TrayIconBuilder::new()
+            let _tray = TrayIconBuilder::with_id("main-tray")
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("تسبيح بلس")
+                .tooltip("تسبيح بلس — يتجهّز…")
                 .menu(&tray_menu)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
@@ -320,17 +351,26 @@ pub fn run() {
                 }
             });
 
-            // Periodic gentle Dhikr reminder scheduler
+            // Periodic gentle Dhikr reminder scheduler + midnight rollover refresh
             let rem_db = db_for_setup.clone();
             let rem_app = handle.clone();
             thread::spawn(move || {
                 let mut last_tick = Instant::now();
+                let mut last_local_date = chrono::Local::now().date_naive();
                 let mut idx = 0usize;
                 loop {
                     thread::sleep(Duration::from_secs(30));
                     let settings = rem_db.get_settings().unwrap_or_default();
+                    let today = chrono::Local::now().date_naive();
+                    if today != last_local_date {
+                        last_local_date = today;
+                        if let Ok(snap) = rem_db.get_dashboard_snapshot() {
+                            let _ = rem_app.emit("tasbeeh://snapshot-updated", &snap);
+                            sync_hud_window(&rem_app, &settings.hud, snap.wirds.len());
+                        }
+                    }
                     if let Err(err) = rem_db.backup_daily() {
-                        eprintln!("[DB] daily backup failed: {err}");
+                        logger::log("DB", &format!("daily backup failed: {err}"));
                     }
                     let hour = chrono::Timelike::hour(&chrono::Local::now());
                     if !settings.reminders_enabled || settings.is_quiet_at(hour) {
@@ -362,6 +402,12 @@ pub fn run() {
                 .map(|w| w.len())
                 .unwrap_or(0);
             sync_hud_window(&handle, &startup_settings.hud, startup_wirds);
+            sync_tray_tooltip(&handle, &pipeline.status());
+
+            // Stay quiet in the system tray on Windows boot when already onboarded.
+            if !started_from_autostart || !startup_settings.onboarded {
+                show_main_window(&handle);
+            }
 
             Ok(())
         })
@@ -457,7 +503,13 @@ pub fn run() {
             commands::undo_last_count,
             commands::get_habits_report,
             commands::get_update_state,
+            commands::check_for_updates,
             commands::install_update,
+            commands::export_backup,
+            commands::import_backup,
+            commands::restore_default_wirds,
+            commands::open_logs_folder,
+            commands::open_issue_page,
             commands::show_main_window,
         ])
         .run(tauri::generate_context!())

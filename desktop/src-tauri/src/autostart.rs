@@ -16,7 +16,7 @@ const CONFIGURED_VALUE_NAME: &str = "AutoStartConfigured";
 
 /// Formats the quoted executable command line stored in the Windows Run registry key.
 pub fn format_run_command(exe_path: &Path) -> String {
-    format!("\"{}\"", exe_path.display())
+    format!("\"{}\" --autostart", exe_path.display())
 }
 
 /// Synchronizes Windows startup registration with the saved setting for installed copies only.
@@ -183,7 +183,7 @@ mod tests {
         ));
         assert_eq!(
             cmd,
-            r#""C:\Users\Ahmet Basmaci\AppData\Local\TasbeehPlus\tasbeehplus-desktop.exe""#
+            r#""C:\Users\Ahmet Basmaci\AppData\Local\TasbeehPlus\tasbeehplus-desktop.exe" --autostart"#
         );
     }
 

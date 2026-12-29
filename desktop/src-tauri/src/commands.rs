@@ -434,10 +434,95 @@ pub fn get_update_state(app: AppHandle, state: State<'_, AppState>) -> UpdateSta
     state.updates.state(&app)
 }
 
+#[tauri::command]
+pub fn check_for_updates(app: AppHandle, state: State<'_, AppState>) -> UpdateState {
+    state.updates.check_now(app)
+}
+
 /// Async, so the window stays alive while the file is read and checked.
 #[tauri::command]
 pub async fn install_update(state: State<'_, AppState>) -> Result<(), String> {
     state.updates.install().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn export_backup(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let db = state.db.clone();
+    let default_name = format!(
+        "TasbeehPlus-backup-{}.db",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(dest) = crate::file_dialog::pick_save_db_path(&default_name) else {
+            return Ok(None);
+        };
+        db.export_backup(&dest).map_err(|e| e.to_string())?;
+        Ok(Some(dest.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn import_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<DashboardSnapshot>, String> {
+    let db = state.db.clone();
+    let prev_settings = db.get_settings().unwrap_or_default();
+    let selected = tauri::async_runtime::spawn_blocking(crate::file_dialog::pick_open_db_path)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(src) = selected else {
+        return Ok(None);
+    };
+
+    let restore_db = db.clone();
+    tauri::async_runtime::spawn_blocking(move || restore_db.import_backup(&src))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+
+    let next_settings = db.get_settings().map_err(|e| e.to_string())?;
+    let _ = crate::autostart::sync(next_settings.launch_on_startup);
+    let _ = state.hotkeys.apply(&prev_settings.hud, &next_settings.hud);
+    state.pipeline.reload_from_db();
+
+    let snap = db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
+    crate::sync_hud_window(&app, &next_settings.hud, snap.wirds.len());
+    let _ = app.emit("tasbeeh://settings-updated", &next_settings);
+    let _ = app.emit("tasbeeh://snapshot-updated", &snap);
+    Ok(Some(snap))
+}
+
+#[tauri::command]
+pub fn restore_default_wirds(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DashboardSnapshot, String> {
+    state
+        .db
+        .restore_default_wirds()
+        .map_err(|e| e.to_string())?;
+    state.pipeline.refresh_dhikrs();
+    let snap = state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
+    emit_snapshot_and_sync_hud(&app, &state.db, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn open_logs_folder() -> Result<(), String> {
+    let dir = crate::logger::log_dir().ok_or_else(|| "مجلد السجلات غير مهيأ بعد.".to_string())?;
+    crate::file_dialog::open_folder(&dir)
+}
+
+#[tauri::command]
+pub fn open_issue_page(app: AppHandle) -> Result<(), String> {
+    let version = app.package_info().version.to_string();
+    let url = format!(
+        "https://github.com/ahmetbasmaci/TasbeehPlus/issues/new?title=%5Bv{version}%5D+"
+    );
+    crate::file_dialog::open_github_url(&url)
 }
 
 #[tauri::command]

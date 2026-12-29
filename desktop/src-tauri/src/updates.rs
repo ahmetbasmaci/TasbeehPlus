@@ -1,6 +1,7 @@
-//! Looks for a newer release, downloads it quietly, and installs it only when the user asks.
+//! Looks for a newer release, downloads it with progress reporting, and installs it only when the user asks.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,17 +29,52 @@ struct ReadyUpdate {
     file: PathBuf,
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone)]
+struct UpdateProgress {
+    status: String,
+    available_version: Option<String>,
+    progress_percent: Option<u8>,
+    error_message: Option<String>,
+}
+
+impl Default for UpdateProgress {
+    fn default() -> Self {
+        Self {
+            status: "idle".to_string(),
+            available_version: None,
+            progress_percent: None,
+            error_message: None,
+        }
+    }
+}
+
 pub struct Updates {
     ready: Mutex<Option<ReadyUpdate>>,
+    progress: Mutex<UpdateProgress>,
+    checking: AtomicBool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            ready: Mutex::new(None),
+            progress: Mutex::new(UpdateProgress::default()),
+            checking: AtomicBool::new(false),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateState {
     pub current_version: String,
+    /// "idle" | "checking" | "downloading" | "ready" | "up_to_date" | "error"
+    pub status: String,
+    pub available_version: Option<String>,
     /// Downloaded and checked, waiting for the user.
     pub ready_version: Option<String>,
+    pub progress_percent: Option<u8>,
+    pub error_message: Option<String>,
 }
 
 impl Updates {
@@ -52,10 +88,76 @@ impl Updates {
     }
 
     pub fn state(&self, app: &AppHandle) -> UpdateState {
+        let ready_version = self.ready.lock().as_ref().map(|r| r.update.version.clone());
+        let progress = self.progress.lock().clone();
         UpdateState {
             current_version: app.package_info().version.to_string(),
-            ready_version: self.ready.lock().as_ref().map(|r| r.update.version.clone()),
+            status: if ready_version.is_some() {
+                "ready".to_string()
+            } else {
+                progress.status
+            },
+            available_version: ready_version.clone().or(progress.available_version),
+            ready_version,
+            progress_percent: progress.progress_percent,
+            error_message: progress.error_message,
         }
+    }
+
+    /// Triggers an immediate manual update check from Settings without blocking the UI thread.
+    pub fn check_now(self: &Arc<Self>, app: AppHandle) -> UpdateState {
+        if self.ready.lock().is_some() {
+            return self.state(&app);
+        }
+        if !is_installed_copy() {
+            self.set_progress(
+                &app,
+                UpdateProgress {
+                    status: "up_to_date".to_string(),
+                    available_version: None,
+                    progress_percent: None,
+                    error_message: None,
+                },
+            );
+            return self.state(&app);
+        }
+        if self
+            .checking
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return self.state(&app);
+        }
+        self.set_progress(
+            &app,
+            UpdateProgress {
+                status: "checking".to_string(),
+                available_version: None,
+                progress_percent: None,
+                error_message: None,
+            },
+        );
+        let worker = Arc::clone(self);
+        let thread_app = app.clone();
+        thread::spawn(move || {
+            let res = tauri::async_runtime::block_on(worker.fetch(&thread_app, true));
+            worker.checking.store(false, Ordering::SeqCst);
+            if let Err(err) = res {
+                crate::logger::log("UPDATE", &format!("Manual check failed: {err}"));
+                worker.set_progress(
+                    &thread_app,
+                    UpdateProgress {
+                        status: "error".to_string(),
+                        available_version: None,
+                        progress_percent: None,
+                        error_message: Some(
+                            "تعذر التحقق من التحديثات. تأكد من الاتصال بالإنترنت.".to_string(),
+                        ),
+                    },
+                );
+            }
+        });
+        self.state(&app)
     }
 
     /// Closes the app and opens the installer, which starts the new version. Returns only on failure.
@@ -65,26 +167,39 @@ impl Updates {
         Ok(())
     }
 
+    fn set_progress(&self, app: &AppHandle, next: UpdateProgress) {
+        *self.progress.lock() = next;
+        let _ = app.emit("tasbeeh://update-state", self.state(app));
+    }
+
     fn run(&self, app: &AppHandle, db: &Database) {
         thread::sleep(FIRST_CHECK);
         let mut next_check = Instant::now();
         loop {
             if Instant::now() >= next_check && db.get_settings().is_ok_and(|s| s.auto_update) {
-                let wait = match tauri::async_runtime::block_on(self.fetch(app)) {
-                    Ok(()) => CHECK_EVERY,
-                    // Being offline is normal here, so the user is never told.
-                    Err(err) => {
-                        eprintln!("[UPDATE] {err}");
-                        RETRY_AFTER
-                    }
-                };
-                next_check = Instant::now() + wait;
+                if self
+                    .checking
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    let wait = match tauri::async_runtime::block_on(self.fetch(app, false)) {
+                        Ok(()) => CHECK_EVERY,
+                        // Being offline is normal here, so the user is never told.
+                        Err(err) => {
+                            crate::logger::log("UPDATE", &format!("{err}"));
+                            self.set_progress(app, UpdateProgress::default());
+                            RETRY_AFTER
+                        }
+                    };
+                    self.checking.store(false, Ordering::SeqCst);
+                    next_check = Instant::now() + wait;
+                }
             }
             thread::sleep(TICK);
         }
     }
 
-    async fn fetch(&self, app: &AppHandle) -> Result<(), Error> {
+    async fn fetch(&self, app: &AppHandle, manual: bool) -> Result<(), Error> {
         let dir = app.path().app_local_data_dir()?.join("updates");
         let updater = app
             .updater_builder()
@@ -93,25 +208,86 @@ impl Updates {
         let Some(update) = updater.check().await? else {
             // Nothing newer: what an earlier update left behind is no longer needed.
             keep_only(&dir, None);
+            self.set_progress(
+                app,
+                UpdateProgress {
+                    status: if manual { "up_to_date" } else { "idle" }.to_string(),
+                    available_version: None,
+                    progress_percent: None,
+                    error_message: None,
+                },
+            );
             return Ok(());
         };
-        if self.ready.lock().as_ref().is_some_and(|r| r.update.version == update.version) {
+        if self
+            .ready
+            .lock()
+            .as_ref()
+            .is_some_and(|r| r.update.version == update.version)
+        {
             return Ok(());
         }
 
+        let version = update.version.clone();
         // Kept on disk, so an update that waits for the user is not downloaded again every launch.
-        let file = dir.join(format!("{}.exe", update.version));
+        let file = dir.join(format!("{version}.exe"));
         let saved = std::fs::read(&file).is_ok_and(|bytes| update.verify(&bytes).is_ok());
         if !saved {
-            let bytes = update.download(|_, _| {}, || {}).await?;
+            self.set_progress(
+                app,
+                UpdateProgress {
+                    status: "downloading".to_string(),
+                    available_version: Some(version.clone()),
+                    progress_percent: Some(0),
+                    error_message: None,
+                },
+            );
+
+            let mut downloaded: u64 = 0;
+            let mut last_pct: u8 = 0;
+            let bytes = update
+                .download(
+                    |chunk_len, content_len| {
+                        downloaded = downloaded.saturating_add(chunk_len as u64);
+                        if let Some(total) = content_len.filter(|&t| t > 0) {
+                            let pct = ((downloaded.saturating_mul(100)) / total).min(100) as u8;
+                            if pct >= last_pct.saturating_add(2) || pct == 100 {
+                                last_pct = pct;
+                                self.set_progress(
+                                    app,
+                                    UpdateProgress {
+                                        status: "downloading".to_string(),
+                                        available_version: Some(version.clone()),
+                                        progress_percent: Some(pct),
+                                        error_message: None,
+                                    },
+                                );
+                            }
+                        }
+                    },
+                    || {},
+                )
+                .await?;
             std::fs::create_dir_all(&dir)?;
             let part = file.with_extension("part");
             std::fs::write(&part, bytes)?;
             std::fs::rename(&part, &file)?;
         }
-        let version = update.version.clone();
-        *self.ready.lock() = Some(ReadyUpdate { update, file: file.clone() });
+
+        *self.ready.lock() = Some(ReadyUpdate {
+            update,
+            file: file.clone(),
+        });
         keep_only(&dir, Some(&file));
+        self.set_progress(
+            app,
+            UpdateProgress {
+                status: "ready".to_string(),
+                available_version: Some(version.clone()),
+                progress_percent: Some(100),
+                error_message: None,
+            },
+        );
         app.emit("tasbeeh://update-ready", version)?;
         Ok(())
     }
@@ -136,7 +312,12 @@ mod tests {
         for name in ["2.0.0.exe", "2.1.0.part", "2.1.0.exe"] {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
-        let names = || std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+        let names = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect::<Vec<_>>()
+        };
         keep_only(&dir, Some(&dir.join("2.1.0.exe")));
         assert_eq!(names(), ["2.1.0.exe"]);
         keep_only(&dir, None);
@@ -147,7 +328,11 @@ mod tests {
     /// Settings saved by an older version have no such field: updating starts on.
     #[test]
     fn auto_update_is_on_unless_turned_off() {
-        let read = |json: &str| serde_json::from_str::<crate::domain::AppSettings>(json).unwrap().auto_update;
+        let read = |json: &str| {
+            serde_json::from_str::<crate::domain::AppSettings>(json)
+                .unwrap()
+                .auto_update
+        };
         assert!(read("{}"));
         assert!(!read(r#"{"autoUpdate":false}"#));
     }

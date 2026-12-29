@@ -61,7 +61,13 @@ export const tauriBridge = {
   undoLastCount: (dhikrId: number | null = null) => invoke<UndoResult>('undo_last_count', { dhikrId }),
   getHabitsReport: () => invoke<HabitsReport>('get_habits_report'),
   getUpdateState: () => invoke<UpdateState>('get_update_state'),
+  checkForUpdates: () => invoke<UpdateState>('check_for_updates'),
   installUpdate: () => invoke<void>('install_update'),
+  exportBackup: () => invoke<string | null>('export_backup'),
+  importBackup: () => invoke<DashboardSnapshot | null>('import_backup'),
+  restoreDefaultWirds: () => invoke<DashboardSnapshot>('restore_default_wirds'),
+  openLogsFolder: () => invoke<void>('open_logs_folder'),
+  openIssuePage: () => invoke<void>('open_issue_page'),
   showMainWindow: () => invoke<void>('show_main_window'),
   onEvent: <T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> =>
     listen<T>(eventName, (e) => handler(e.payload)),

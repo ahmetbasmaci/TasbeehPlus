@@ -523,6 +523,104 @@ impl Database {
         Ok(())
     }
 
+    /// Exports a consistent snapshot of the live SQLite database to a user-chosen file.
+    pub fn export_backup(&self, dest: &Path) -> Result<()> {
+        if let (Ok(cur), Ok(target)) = (std::fs::canonicalize(&self.path), std::fs::canonicalize(dest)) {
+            if cur == target {
+                anyhow::bail!("لا يمكن حفظ النسخة فوق ملف قاعدة البيانات الحالي نفسه.");
+            }
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if dest.exists() {
+            std::fs::remove_file(dest)?;
+        }
+        self.connect()?
+            .execute("VACUUM INTO ?1;", [dest.to_string_lossy()])?;
+        Ok(())
+    }
+
+    /// Validates a backup file, saves a safety copy of the current DB, then restores via SQLite Backup API.
+    pub fn import_backup(&self, src: &Path) -> Result<()> {
+        if !src.exists() {
+            anyhow::bail!("الملف المحدد غير موجود.");
+        }
+        if let (Ok(cur), Ok(target)) = (std::fs::canonicalize(&self.path), std::fs::canonicalize(src)) {
+            if cur == target {
+                anyhow::bail!("هذا هو ملف قاعدة البيانات الحالي نفسه.");
+            }
+        }
+        let src_conn = Connection::open_with_flags(src, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| "الملف المحدد ليس قاعدة بيانات SQLite صالحة.")?;
+
+        let integrity: String = src_conn
+            .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+            .with_context(|| "تعذر فحص سلامة ملف النسخة الاحتياطية.")?;
+        if integrity != "ok" {
+            anyhow::bail!("ملف النسخة الاحتياطية تالف ({integrity}).");
+        }
+
+        for required in ["dhikrs", "wird_goals", "tasbeeh_logs", "app_settings"] {
+            let exists: bool = src_conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1);",
+                [required],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                anyhow::bail!("ملف النسخة لا يطابق بنية بيانات تسبيح بلس (جدول مفقود: {required}).");
+            }
+        }
+
+        let safety_dir = self.path.with_file_name("backups");
+        std::fs::create_dir_all(&safety_dir)?;
+        let stamp = Local::now().format("%Y%m%d-%H%M%S");
+        let safety_file = safety_dir.join(format!("before-restore-{stamp}.db"));
+        if !safety_file.exists() {
+            let _ = self
+                .connect()?
+                .execute("VACUUM INTO ?1;", [safety_file.to_string_lossy()]);
+        }
+
+        {
+            let mut dst_conn = self.connect()?;
+            let backup = rusqlite::backup::Backup::new(&src_conn, &mut dst_conn)?;
+            backup.run_to_completion(100, std::time::Duration::from_millis(10), None)?;
+        }
+        drop(src_conn);
+
+        self.ensure_schema()?;
+        self.seed_defaults()?;
+        self.migrate()?;
+        Ok(())
+    }
+
+    /// Re-adds any missing default daily wirds without touching existing active wirds or counts.
+    pub fn restore_default_wirds(&self) -> Result<usize> {
+        let conn = self.connect()?;
+        let now = Utc::now().to_rfc3339();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let mut added = 0usize;
+
+        for core in DAILY_DHIKRS {
+            conn.execute(
+                "INSERT OR IGNORE INTO dhikrs (dhikr_key, display_name, canonical_phrase, aliases_json, is_custom, is_enabled, created_at_utc)
+                 VALUES (?1, ?2, ?2, ?3, 0, 1, ?4);",
+                params![core.key, core.phrase, serde_json::to_string(core.aliases)?, now],
+            )?;
+            let inserted = conn.execute(
+                "INSERT INTO wird_goals (dhikr_id, dhikr_name, daily_target, target_days, start_date, is_active, celebration_enabled)
+                 SELECT d.id, d.display_name, ?2, 0, ?3, 1, 1
+                 FROM dhikrs d
+                 WHERE d.dhikr_key = ?1
+                   AND NOT EXISTS (SELECT 1 FROM wird_goals w WHERE w.dhikr_id = d.id AND w.is_active = 1);",
+                params![core.key, DEFAULT_DAILY_TARGET, today],
+            )?;
+            added += inserted;
+        }
+        Ok(added)
+    }
+
     fn streak_days(conn: &Connection) -> Result<i64> {
         let mut stmt = conn.prepare(
             "SELECT DISTINCT date(created_at_utc, 'localtime') AS day FROM tasbeeh_logs
@@ -1589,5 +1687,50 @@ mod tests {
         let reopened = Database::open(&db.path).unwrap().get_settings().unwrap();
         assert!(!reopened.sounds_enabled);
         assert_eq!(reopened.hud.mic_shortcut, "Ctrl+Shift+M");
+    }
+
+    #[test]
+    fn export_and_import_backup_roundtrip_and_rejects_invalid_file() {
+        let db = temp_db("backup_roundtrip");
+        let export_path = db.path.with_file_name("exported.db");
+        let bad_path = db.path.with_file_name("bad.db");
+        let wird = db.get_dashboard_snapshot().unwrap().wirds.remove(0);
+        db.record_tasbeeh(wird.dhikr_id, 42, 0, "", 1.0, false).unwrap();
+
+        db.export_backup(&export_path).unwrap();
+        assert!(export_path.exists());
+
+        // Overwrite DB with a fresh count, then restore the exported backup.
+        db.record_tasbeeh(wird.dhikr_id, 10, 0, "", 1.0, false).unwrap();
+        assert_eq!(db.get_dashboard_snapshot().unwrap().today_total, 52);
+
+        db.import_backup(&export_path).unwrap();
+        assert_eq!(db.get_dashboard_snapshot().unwrap().today_total, 42);
+
+        // Reject non-SQLite file cleanly without corrupting current DB.
+        std::fs::write(&bad_path, b"not a sqlite database").unwrap();
+        assert!(db.import_backup(&bad_path).is_err());
+        assert_eq!(db.get_dashboard_snapshot().unwrap().today_total, 42);
+
+        // Reject SQLite DB missing TasbeehPlus tables.
+        let wrong_schema = db.path.with_file_name("wrong.db");
+        let conn = Connection::open(&wrong_schema).unwrap();
+        conn.execute("CREATE TABLE unrelated (id INTEGER);", []).unwrap();
+        drop(conn);
+        assert!(db.import_backup(&wrong_schema).is_err());
+        assert_eq!(db.get_dashboard_snapshot().unwrap().today_total, 42);
+    }
+
+    #[test]
+    fn restore_default_wirds_adds_only_missing_defaults() {
+        let db = temp_db("restore_defaults");
+        let mut wirds = db.get_dashboard_snapshot().unwrap().wirds;
+        db.delete_wird_goal(wirds.remove(0).goal_id).unwrap();
+        db.delete_wird_goal(wirds.remove(0).goal_id).unwrap();
+        assert_eq!(db.get_dashboard_snapshot().unwrap().wirds.len(), 3);
+
+        assert_eq!(db.restore_default_wirds().unwrap(), 2);
+        assert_eq!(db.get_dashboard_snapshot().unwrap().wirds.len(), 5);
+        assert_eq!(db.restore_default_wirds().unwrap(), 0);
     }
 }

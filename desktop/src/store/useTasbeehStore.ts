@@ -50,7 +50,12 @@ interface TasbeehState {
   setEnrollProgress: (progress: number) => void;
   setSnapshot: (snapshot: DashboardSnapshot) => void;
   setUpdateReady: (version: string) => void;
+  setUpdateState: (update: UpdateState) => void;
+  checkForUpdates: () => Promise<void>;
   installUpdate: () => Promise<void>;
+  exportBackup: () => Promise<void>;
+  importBackup: () => Promise<void>;
+  restoreDefaultWirds: () => Promise<void>;
   setFocus: (dhikrId: number) => void;
   showNotice: (text: string, undo?: () => Promise<void>) => void;
   dismissNotice: () => void;
@@ -171,7 +176,58 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
 
   setSnapshot: (snapshot) => set({ snapshot }),
   setUpdateReady: (readyVersion) =>
-    set(({ update }) => ({ update: { currentVersion: update?.currentVersion ?? '', readyVersion } })),
+    set(({ update }) => ({
+      update: {
+        currentVersion: update?.currentVersion ?? '',
+        status: 'ready',
+        availableVersion: readyVersion,
+        readyVersion,
+        progressPercent: 100,
+        errorMessage: null,
+      },
+    })),
+
+  setUpdateState: (update) => set({ update }),
+
+  checkForUpdates: async () => {
+    try {
+      const update = await tauriBridge.checkForUpdates();
+      set({ update });
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
+  exportBackup: async () => {
+    try {
+      const saved = await tauriBridge.exportBackup();
+      if (saved) get().showNotice(APP_STRINGS.settings.backupExported);
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
+  importBackup: async () => {
+    try {
+      const snapshot = await tauriBridge.importBackup();
+      if (snapshot) {
+        set({ snapshot });
+        get().showNotice(APP_STRINGS.settings.backupRestored);
+      }
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
+  restoreDefaultWirds: async () => {
+    try {
+      const snapshot = await tauriBridge.restoreDefaultWirds();
+      set({ snapshot });
+      get().showNotice(APP_STRINGS.wird.restoredDefaults);
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
 
   // On success the app closes, so only a failure comes back here.
   installUpdate: async () => {

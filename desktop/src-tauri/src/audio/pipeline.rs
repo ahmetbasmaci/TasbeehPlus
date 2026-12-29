@@ -91,9 +91,151 @@ pub struct AudioPipeline {
     is_listening: Arc<AtomicBool>,
     is_paused: Arc<AtomicBool>,
     is_enrolling: Arc<AtomicBool>,
+    audio_error: Arc<AtomicBool>,
+    last_audio_ms: Arc<AtomicU64>,
+    epoch_start: Instant,
+    shutdown_flag: Arc<AtomicBool>,
     job_tx: Sender<WorkerJob>,
-    capture: Mutex<Option<CaptureState>>,
+    capture: Arc<Mutex<Option<CaptureState>>>,
     _worker_handle: JoinHandle<()>,
+    _watchdog_handle: JoinHandle<()>,
+}
+
+struct StreamContext {
+    shared: Arc<Mutex<SharedRuntime>>,
+    is_paused: Arc<AtomicBool>,
+    is_enrolling: Arc<AtomicBool>,
+    audio_error: Arc<AtomicBool>,
+    last_audio_ms: Arc<AtomicU64>,
+    epoch_start: Instant,
+    job_tx: Sender<WorkerJob>,
+    app: AppHandle,
+}
+
+fn select_input_device(settings: &AppSettings) -> Result<cpal::Device> {
+    let host = cpal::default_host();
+    let devices: Vec<cpal::Device> = host
+        .input_devices()
+        .map(|d| d.collect())
+        .unwrap_or_default();
+
+    if let Some(wanted) = settings
+        .microphone_device_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(matched) = devices
+            .iter()
+            .find(|d| d.name().ok().as_deref() == Some(wanted))
+        {
+            return Ok(matched.clone());
+        }
+        crate::logger::log(
+            "AUDIO",
+            &format!("Saved microphone '{wanted}' not found; falling back to default"),
+        );
+        return host
+            .default_input_device()
+            .or_else(|| devices.into_iter().next())
+            .ok_or_else(|| anyhow!("لم يتم العثور على أي ميكروفون متصل."));
+    }
+
+    host.default_input_device()
+        .or_else(|| devices.get(settings.microphone_device_index).cloned())
+        .or_else(|| devices.into_iter().next())
+        .ok_or_else(|| anyhow!("لم يتم العثور على أي ميكروفون متصل."))
+}
+
+fn open_capture_stream(settings: &AppSettings, ctx: &StreamContext) -> Result<CaptureState> {
+    let device = select_input_device(settings)?;
+    let supported = device
+        .default_input_config()
+        .map_err(|e| anyhow!("تعذر قراءة إعدادات الميكروفون: {e}"))?;
+
+    let input_sr = supported.sample_rate().0;
+    let channels = supported.channels() as usize;
+    let sample_format = supported.sample_format();
+    let stream_config: StreamConfig = supported.into();
+
+    ctx.audio_error.store(false, Ordering::SeqCst);
+    ctx.last_audio_ms
+        .store(ctx.epoch_start.elapsed().as_millis() as u64, Ordering::Relaxed);
+
+    let shared = Arc::clone(&ctx.shared);
+    let is_paused = Arc::clone(&ctx.is_paused);
+    let is_enrolling = Arc::clone(&ctx.is_enrolling);
+    let last_audio_ms = Arc::clone(&ctx.last_audio_ms);
+    let epoch_start = ctx.epoch_start;
+    let job_tx = ctx.job_tx.clone();
+    let app_handle = ctx.app.clone();
+
+    let mut resampler = StreamResampler::new(input_sr, channels);
+    let mut last_level_emit = Instant::now();
+
+    // Runs on the real-time audio thread: resample and hand over, nothing heavier.
+    let mut on_audio = move |interleaved: &[f32]| {
+        last_audio_ms.store(epoch_start.elapsed().as_millis() as u64, Ordering::Relaxed);
+        let mono = resampler.process(interleaved);
+        if mono.is_empty() {
+            return;
+        }
+
+        if last_level_emit.elapsed() >= Duration::from_millis(33) {
+            let level = (compute_rms(&mono) * 5.2).clamp(0.0, 1.0);
+            let _ = app_handle.emit("tasbeeh://audio-level", level);
+            last_level_emit = Instant::now();
+        }
+
+        if is_enrolling.load(Ordering::Relaxed) {
+            shared.lock().enrollment_buffer.extend_from_slice(&mono);
+        } else if !is_paused.load(Ordering::Relaxed) {
+            let _ = job_tx.send(WorkerJob::Audio(mono));
+        }
+    };
+
+    let err_flag = Arc::clone(&ctx.audio_error);
+    let err_fn = move |err| {
+        crate::logger::log("AUDIO", &format!("WASAPI capture error: {err}"));
+        err_flag.store(true, Ordering::SeqCst);
+    };
+
+    let stream = match sample_format {
+        SampleFormat::F32 => device.build_input_stream(
+            &stream_config,
+            move |data: &[f32], _| on_audio(data),
+            err_fn,
+            None,
+        )?,
+        SampleFormat::I16 => device.build_input_stream(
+            &stream_config,
+            move |data: &[i16], _| {
+                let f32_buf: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
+                on_audio(&f32_buf);
+            },
+            err_fn,
+            None,
+        )?,
+        SampleFormat::U16 => device.build_input_stream(
+            &stream_config,
+            move |data: &[u16], _| {
+                let f32_buf: Vec<f32> = data
+                    .iter()
+                    .map(|&s| (s as f32 - 32768.0) / 32768.0)
+                    .collect();
+                on_audio(&f32_buf);
+            },
+            err_fn,
+            None,
+        )?,
+        other => return Err(anyhow!("تنسيق صوت الميكروفون غير مدعوم: {other:?}")),
+    };
+
+    stream
+        .play()
+        .map_err(|e| anyhow!("تعذر تشغيل بث الميكروفون: {e}"))?;
+
+    Ok(CaptureState { _stream: stream })
 }
 
 impl AudioPipeline {
@@ -112,6 +254,7 @@ impl AudioPipeline {
             last_latency_ms: 0,
             status_message: "جاري تهيئة المحرك العالمي...".to_string(),
             accurate_available: paths.has_turbo_whisper_models(),
+            is_reconnecting: false,
         };
 
         let shared = Arc::new(Mutex::new(SharedRuntime {
@@ -125,6 +268,14 @@ impl AudioPipeline {
 
         // Unbounded: the worker always drains everything before decoding, so audio is never dropped.
         let (job_tx, job_rx) = unbounded::<WorkerJob>();
+        let is_listening = Arc::new(AtomicBool::new(false));
+        let is_paused = Arc::new(AtomicBool::new(false));
+        let is_enrolling = Arc::new(AtomicBool::new(false));
+        let audio_error = Arc::new(AtomicBool::new(false));
+        let last_audio_ms = Arc::new(AtomicU64::new(0));
+        let epoch_start = Instant::now();
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let capture = Arc::new(Mutex::new(None));
 
         let worker_paths = paths.clone();
         let worker_db = db.clone();
@@ -137,17 +288,122 @@ impl AudioPipeline {
                 run_ai_worker(worker_paths, worker_db, worker_app, worker_shared, job_rx);
             })?;
 
+        let wd_shared = Arc::clone(&shared);
+        let wd_listening = Arc::clone(&is_listening);
+        let wd_paused = Arc::clone(&is_paused);
+        let wd_enrolling = Arc::clone(&is_enrolling);
+        let wd_error = Arc::clone(&audio_error);
+        let wd_last_ms = Arc::clone(&last_audio_ms);
+        let wd_shutdown = Arc::clone(&shutdown_flag);
+        let wd_capture = Arc::clone(&capture);
+        let wd_tx = job_tx.clone();
+        let wd_app = app.clone();
+
+        let watchdog_handle = thread::Builder::new()
+            .name("tasbeeh-audio-watchdog".into())
+            .spawn(move || {
+                const CHECK_EVERY: Duration = Duration::from_secs(3);
+                const STALL_MS: u64 = 8_000;
+                loop {
+                    thread::sleep(CHECK_EVERY);
+                    if wd_shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if !wd_listening.load(Ordering::SeqCst)
+                        || wd_paused.load(Ordering::SeqCst)
+                        || wd_enrolling.load(Ordering::SeqCst)
+                    {
+                        continue;
+                    }
+                    let now_ms = epoch_start.elapsed().as_millis() as u64;
+                    let stalled = now_ms.saturating_sub(wd_last_ms.load(Ordering::Relaxed)) >= STALL_MS;
+                    let errored = wd_error.load(Ordering::SeqCst);
+                    if !errored && !stalled {
+                        continue;
+                    }
+
+                    crate::logger::log(
+                        "AUDIO",
+                        if errored {
+                            "Capture error detected; attempting reconnect"
+                        } else {
+                            "No audio callback for >= 8s; attempting reconnect"
+                        },
+                    );
+                    *wd_capture.lock() = None;
+                    let settings = {
+                        let mut guard = wd_shared.lock();
+                        guard.status.is_reconnecting = true;
+                        guard.status.status_message = "جاري إعادة توصيل المايك...".to_string();
+                        let st = guard.status.clone();
+                        let s = guard.settings.clone();
+                        let _ = wd_app.emit("tasbeeh://pipeline-status", &st);
+                        crate::sync_tray_tooltip(&wd_app, &st);
+                        s
+                    };
+                    let ctx = StreamContext {
+                        shared: Arc::clone(&wd_shared),
+                        is_paused: Arc::clone(&wd_paused),
+                        is_enrolling: Arc::clone(&wd_enrolling),
+                        audio_error: Arc::clone(&wd_error),
+                        last_audio_ms: Arc::clone(&wd_last_ms),
+                        epoch_start,
+                        job_tx: wd_tx.clone(),
+                        app: wd_app.clone(),
+                    };
+                    match open_capture_stream(&settings, &ctx) {
+                        Ok(cap) => {
+                            if !wd_listening.load(Ordering::SeqCst) || wd_shutdown.load(Ordering::SeqCst) {
+                                drop(cap);
+                                continue;
+                            }
+                            *wd_capture.lock() = Some(cap);
+                            let st = {
+                                let mut guard = wd_shared.lock();
+                                guard.status.is_reconnecting = false;
+                                guard.status.status_message = if guard.status.is_paused {
+                                    "متوقف مؤقتاً".to_string()
+                                } else {
+                                    "يستمع الآن".to_string()
+                                };
+                                guard.status.clone()
+                            };
+                            let _ = wd_app.emit("tasbeeh://pipeline-status", &st);
+                            crate::sync_tray_tooltip(&wd_app, &st);
+                            crate::logger::log("AUDIO", "Microphone reconnected successfully");
+                        }
+                        Err(err) => {
+                            wd_error.store(true, Ordering::SeqCst);
+                            let st = {
+                                let mut guard = wd_shared.lock();
+                                guard.status.is_reconnecting = true;
+                                guard.status.status_message = "انقطع المايك — جاري المحاولة...".to_string();
+                                guard.status.clone()
+                            };
+                            let _ = wd_app.emit("tasbeeh://pipeline-status", &st);
+                            crate::sync_tray_tooltip(&wd_app, &st);
+                            crate::logger::log("AUDIO", &format!("Reconnect attempt failed: {err}"));
+                        }
+                    }
+                }
+            })?;
+
         Ok(Arc::new(Self {
             paths,
             db,
             app,
             shared,
-            is_listening: Arc::new(AtomicBool::new(false)),
-            is_paused: Arc::new(AtomicBool::new(false)),
-            is_enrolling: Arc::new(AtomicBool::new(false)),
+            is_listening,
+            is_paused,
+            is_enrolling,
+            audio_error,
+            last_audio_ms,
+            epoch_start,
+            shutdown_flag,
             job_tx,
-            capture: Mutex::new(None),
+            capture,
             _worker_handle: worker_handle,
+            _watchdog_handle: watchdog_handle,
         }))
     }
 
@@ -187,6 +443,22 @@ impl AudioPipeline {
         }
     }
 
+    pub fn reload_from_db(&self) {
+        let settings = self.db.get_settings().unwrap_or_default();
+        let active_dhikrs = self.db.get_active_wird_dhikrs().unwrap_or_default();
+        let voice_profile = self.db.get_voice_profile().unwrap_or(None);
+        let st = {
+            let mut guard = self.shared.lock();
+            guard.settings = settings;
+            guard.active_dhikrs = active_dhikrs;
+            guard.status.has_voice_profile = voice_profile.is_some();
+            guard.voice_profile = voice_profile;
+            guard.status.clone()
+        };
+        let _ = self.job_tx.send(WorkerJob::ResetListener);
+        self.emit_status(&st);
+    }
+
     pub fn set_hud_settings(&self, hud: crate::domain::HudSettings) {
         self.shared.lock().settings.hud = hud;
     }
@@ -194,7 +466,8 @@ impl AudioPipeline {
     pub fn apply_settings(&self, next: AppSettings) -> Result<PipelineStatus> {
         let prev = self.shared.lock().settings.clone();
         let engine_changed = prev.engine_mode != next.engine_mode;
-        let mic_changed = prev.microphone_device_index != next.microphone_device_index;
+        let mic_changed = prev.microphone_device_name != next.microphone_device_name
+            || prev.microphone_device_index != next.microphone_device_index;
         let vad_changed = (prev.vad_threshold - next.vad_threshold).abs() > 0.01
             || prev.vad_min_silence_ms != next.vad_min_silence_ms;
 
@@ -242,94 +515,19 @@ impl AudioPipeline {
         }
 
         let settings = self.shared.lock().settings.clone();
-        let host = cpal::default_host();
-        let devices: Vec<cpal::Device> = host
-            .input_devices()
-            .map(|d| d.collect())
-            .unwrap_or_default();
-
-        let device = devices
-            .get(settings.microphone_device_index)
-            .cloned()
-            .or_else(|| host.default_input_device())
-            .ok_or_else(|| anyhow!("لم يتم العثور على أي ميكروفون متصل."))?;
-
-        let supported = device
-            .default_input_config()
-            .map_err(|e| anyhow!("تعذر قراءة إعدادات الميكروفون: {e}"))?;
-
-        let input_sr = supported.sample_rate().0;
-        let channels = supported.channels() as usize;
-        let sample_format = supported.sample_format();
-        let stream_config: StreamConfig = supported.into();
-
-        let shared = Arc::clone(&self.shared);
-        let is_paused = Arc::clone(&self.is_paused);
-        let is_enrolling = Arc::clone(&self.is_enrolling);
-        let job_tx = self.job_tx.clone();
-        let app_handle = self.app.clone();
-
-        let mut resampler = StreamResampler::new(input_sr, channels);
-        let mut last_level_emit = Instant::now();
-
-        // Runs on the real-time audio thread: resample and hand over, nothing heavier.
-        let mut on_audio = move |interleaved: &[f32]| {
-            let mono = resampler.process(interleaved);
-            if mono.is_empty() {
-                return;
-            }
-
-            if last_level_emit.elapsed() >= Duration::from_millis(33) {
-                let level = (compute_rms(&mono) * 5.2).clamp(0.0, 1.0);
-                let _ = app_handle.emit("tasbeeh://audio-level", level);
-                last_level_emit = Instant::now();
-            }
-
-            if is_enrolling.load(Ordering::Relaxed) {
-                shared.lock().enrollment_buffer.extend_from_slice(&mono);
-            } else if !is_paused.load(Ordering::Relaxed) {
-                let _ = job_tx.send(WorkerJob::Audio(mono));
-            }
+        let ctx = StreamContext {
+            shared: Arc::clone(&self.shared),
+            is_paused: Arc::clone(&self.is_paused),
+            is_enrolling: Arc::clone(&self.is_enrolling),
+            audio_error: Arc::clone(&self.audio_error),
+            last_audio_ms: Arc::clone(&self.last_audio_ms),
+            epoch_start: self.epoch_start,
+            job_tx: self.job_tx.clone(),
+            app: self.app.clone(),
         };
+        let cap = open_capture_stream(&settings, &ctx)?;
 
-        let err_fn = |err| eprintln!("[AUDIO] WASAPI capture error: {err}");
-
-        let stream = match sample_format {
-            SampleFormat::F32 => device.build_input_stream(
-                &stream_config,
-                move |data: &[f32], _| on_audio(data),
-                err_fn,
-                None,
-            )?,
-            SampleFormat::I16 => device.build_input_stream(
-                &stream_config,
-                move |data: &[i16], _| {
-                    let f32_buf: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
-                    on_audio(&f32_buf);
-                },
-                err_fn,
-                None,
-            )?,
-            SampleFormat::U16 => device.build_input_stream(
-                &stream_config,
-                move |data: &[u16], _| {
-                    let f32_buf: Vec<f32> = data
-                        .iter()
-                        .map(|&s| (s as f32 - 32768.0) / 32768.0)
-                        .collect();
-                    on_audio(&f32_buf);
-                },
-                err_fn,
-                None,
-            )?,
-            other => return Err(anyhow!("تنسيق صوت الميكروفون غير مدعوم: {other:?}")),
-        };
-
-        stream
-            .play()
-            .map_err(|e| anyhow!("تعذر تشغيل بث الميكروفون: {e}"))?;
-
-        *self.capture.lock() = Some(CaptureState { _stream: stream });
+        *self.capture.lock() = Some(cap);
         self.is_listening.store(true, Ordering::SeqCst);
         self.is_paused.store(false, Ordering::SeqCst);
 
@@ -337,6 +535,7 @@ impl AudioPipeline {
             let mut guard = self.shared.lock();
             guard.status.is_listening = true;
             guard.status.is_paused = false;
+            guard.status.is_reconnecting = false;
             guard.status.status_message = "يستمع الآن".to_string();
             guard.status.clone()
         };
@@ -375,6 +574,7 @@ impl AudioPipeline {
     pub fn stop_listening(&self) -> PipelineStatus {
         self.is_listening.store(false, Ordering::SeqCst);
         self.is_paused.store(false, Ordering::SeqCst);
+        self.audio_error.store(false, Ordering::SeqCst);
         *self.capture.lock() = None;
         let _ = self.job_tx.send(WorkerJob::FlushAudio);
         let _ = self.app.emit("tasbeeh://audio-level", 0.0f32);
@@ -383,6 +583,7 @@ impl AudioPipeline {
             let mut guard = self.shared.lock();
             guard.status.is_listening = false;
             guard.status.is_paused = false;
+            guard.status.is_reconnecting = false;
             guard.status.status_message = if guard.status.models_ready {
                 "متوقف".to_string()
             } else {
@@ -477,6 +678,7 @@ impl AudioPipeline {
     }
 
     pub fn shutdown(&self) {
+        self.shutdown_flag.store(true, Ordering::SeqCst);
         self.stop_listening();
         let _ = self.job_tx.send(WorkerJob::Shutdown);
     }
@@ -595,6 +797,7 @@ impl AudioPipeline {
 
     fn emit_status(&self, status: &PipelineStatus) {
         let _ = self.app.emit("tasbeeh://pipeline-status", status);
+        crate::sync_tray_tooltip(&self.app, status);
     }
 }
 
@@ -625,9 +828,11 @@ fn run_ai_worker(
                 guard.status.clone()
             };
             let _ = app.emit("tasbeeh://pipeline-status", &st);
+            crate::sync_tray_tooltip(&app, &st);
             Some(eng)
         }
         Err(err) => {
+            crate::logger::log("AI", &format!("Failed to load AI engine: {err}"));
             let st = {
                 let mut guard = shared.lock();
                 guard.status.models_ready = false;
@@ -635,6 +840,7 @@ fn run_ai_worker(
                 guard.status.clone()
             };
             let _ = app.emit("tasbeeh://pipeline-status", &st);
+            crate::sync_tray_tooltip(&app, &st);
             None
         }
     };

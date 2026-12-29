@@ -129,6 +129,7 @@ export interface PipelineStatus {
   statusMessage: string;
   /** The heavier second model is on this computer. */
   accurateAvailable: boolean;
+  isReconnecting?: boolean;
 }
 
 export interface DhikrHit {
@@ -191,6 +192,7 @@ export interface HudSettings {
 
 export interface AppSettings {
   microphoneDeviceIndex: number;
+  microphoneDeviceName: string | null;
   engineMode: string;
   speakerVerificationEnabled: boolean;
   speakerThreshold: number;
@@ -212,10 +214,16 @@ export interface AppSettings {
   hud: HudSettings;
 }
 
+export type UpdateStatus = 'idle' | 'checking' | 'downloading' | 'ready' | 'up_to_date' | 'error';
+
 export interface UpdateState {
   currentVersion: string;
+  status: UpdateStatus;
+  availableVersion: string | null;
   /** Downloaded and checked, waiting for the user. */
   readyVersion: string | null;
+  progressPercent: number | null;
+  errorMessage: string | null;
 }
 
 export interface CelebrationPayload {

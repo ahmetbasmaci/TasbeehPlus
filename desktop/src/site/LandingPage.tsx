@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
-import { Download, Gift, Lock, WifiOff } from 'lucide-react';
+import { Bell, BookOpen, Download, Gift, Headphones, Lock, Power, ShieldCheck, WifiOff } from 'lucide-react';
+import pkg from '../../package.json';
 import { CountingRing, SampleWirds } from '../components/Samples';
-import { BarChart, ButtonLink, Card, HudFrame, SectionTitle } from '../components/ui';
+import { Badge, BarChart, ButtonLink, Card, HudFrame, SectionTitle } from '../components/ui';
 import { DEFAULT_HUD_SETTINGS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
 
@@ -10,13 +11,14 @@ const { sampleWirds, shortcuts, verse } = APP_STRINGS.welcome;
 const REPO = 'https://github.com/ahmetbasmaci/TasbeehPlus';
 /** Always the newest release, as long as its file keeps this name. */
 const DOWNLOAD = `${REPO}/releases/latest/download/TasbeehPlus-setup.exe`;
-const SHORTCUTS = [DEFAULT_HUD_SETTINGS.toggleShortcut, DEFAULT_HUD_SETTINGS.lockShortcut];
+const SHORTCUTS = [DEFAULT_HUD_SETTINGS.toggleShortcut, DEFAULT_HUD_SETTINGS.lockShortcut, DEFAULT_HUD_SETTINGS.micShortcut];
 const SAMPLE_HOURS = [0, 0, 0, 0, 40, 180, 240, 120, 60, 35, 50, 45, 130, 70, 30, 110, 90, 60, 170, 150, 95, 60, 35, 10];
 const FACTS = [
   { icon: WifiOff, label: text.facts.offline },
   { icon: Lock, label: text.facts.private },
   { icon: Gift, label: text.facts.free },
 ];
+const HIGHLIGHT_ICONS = [Power, Bell, Headphones, ShieldCheck] as const;
 
 function DownloadButton() {
   return (
@@ -24,8 +26,11 @@ function DownloadButton() {
       <ButtonLink variant="primary" size="lg" icon={Download} href={DOWNLOAD}>
         {text.download}
       </ButtonLink>
-      <p className="text-body text-ink-2">
-        {text.requirements} <span className="md:hidden">{text.fromComputer}</span>
+      <p className="flex flex-wrap items-center gap-2 text-body text-ink-2">
+        <Badge>{APP_STRINGS.update.version(pkg.version)}</Badge>
+        <span>
+          {text.requirements} <span className="md:hidden">{text.fromComputer}</span>
+        </span>
       </p>
     </div>
   );
@@ -98,6 +103,11 @@ function Features() {
       <Feature title={text.wird.title} body={text.wird.body}>
         <Card>
           <SampleWirds rows={sampleWirds} />
+          <div className="mt-4 space-y-2 rounded-card border border-line bg-sunken p-4">
+            <p className="font-dhikr text-dhikr font-bold text-ink">{text.wird.virtueSample.dhikr}</p>
+            <p className="text-body text-ink-2">{text.wird.virtueSample.summary}</p>
+            <Badge icon={BookOpen}>{text.wird.virtueSample.source}</Badge>
+          </div>
         </Card>
       </Feature>
       <Feature
@@ -134,6 +144,32 @@ function Features() {
         </Card>
       </Feature>
     </>
+  );
+}
+
+function Highlights() {
+  return (
+    <section className="rise-in-view space-y-8">
+      <SectionTitle>{text.highlightsTitle}</SectionTitle>
+      <div className="grid gap-6 md:grid-cols-2">
+        {text.highlights.map((item, i) => {
+          const Icon = HIGHLIGHT_ICONS[i];
+          return (
+            <Card key={item.title}>
+              <div className="flex items-start gap-4">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-control bg-raised text-ink-2">
+                  <Icon className="size-5" strokeWidth={1.8} aria-hidden />
+                </span>
+                <div className="space-y-1.5">
+                  <strong className="block text-title text-ink">{item.title}</strong>
+                  <p className="text-body text-ink-2">{item.body}</p>
+                </div>
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
@@ -174,6 +210,7 @@ export function LandingPage() {
           className="rise-in-view h-auto w-full rounded-card border border-line shadow-float"
         />
         <Features />
+        <Highlights />
         <Install />
         <section className="rise-in-view flex flex-col items-center gap-8 text-center">
           <p className="font-dhikr text-dhikr-lg text-balance text-ink">{verse}</p>

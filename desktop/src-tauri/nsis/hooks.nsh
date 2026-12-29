@@ -7,7 +7,7 @@
   ReadRegStr $R0 HKCU "${MANUPRODUCTKEY}" "AutoStartConfigured"
   ${If} ${Errors}
   ${OrIf} $R0 == ""
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --autostart"
     WriteRegStr HKCU "${MANUPRODUCTKEY}" "AutoStartConfigured" "1"
   ${EndIf}
   Pop $R0

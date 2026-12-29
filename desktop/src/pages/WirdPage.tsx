@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { BookOpen, BookOpenCheck, Check, Pencil, Plus, Trash2 } from 'lucide-react';
+import { BookOpen, BookOpenCheck, Check, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { VirtueDialog } from '../components/VirtueDialog';
 import {
   Badge,
@@ -67,7 +67,7 @@ const targetError = (target: string) => (Number.parseInt(target, 10) > 0 ? null 
 function AddCard({ wirds }: { wirds: WirdProgress[] }) {
   const suggestions = useTasbeehStore((s) => s.snapshot?.suggestedPhrases ?? NO_PHRASES);
   const dhikrs = useTasbeehStore((s) => s.snapshot?.dhikrs);
-  const { createWird, showNotice } = useTasbeehStore.getState();
+  const { createWird, restoreDefaultWirds, showNotice } = useTasbeehStore.getState();
   const [phrase, setPhrase] = useState('');
   const [target, setTarget] = useState(String(UI_LIMITS.DEFAULT_TARGET));
   const [days, setDays] = useState(0);
@@ -124,6 +124,9 @@ function AddCard({ wirds }: { wirds: WirdProgress[] }) {
               {p}
             </Button>
           ))}
+          <Button size="sm" variant="quiet" icon={RotateCcw} onClick={() => void restoreDefaultWirds()}>
+            {text.restoreDefaults}
+          </Button>
         </div>
       )}
     </Card>

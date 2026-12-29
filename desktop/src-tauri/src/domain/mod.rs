@@ -204,6 +204,9 @@ pub struct PipelineStatus {
     pub status_message: String,
     /// The second, heavier model is on this computer, so the "more accurate" mode exists.
     pub accurate_available: bool,
+    /// True while the audio watchdog is re-opening a disconnected microphone.
+    #[serde(default)]
+    pub is_reconnecting: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,6 +339,8 @@ impl Default for HudSettings {
 pub struct AppSettings {
     #[serde(default)]
     pub microphone_device_index: usize,
+    #[serde(default)]
+    pub microphone_device_name: Option<String>,
     #[serde(default = "default_engine_mode")]
     pub engine_mode: String,
     #[serde(default = "default_true")]
@@ -430,6 +435,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             microphone_device_index: 0,
+            microphone_device_name: None,
             engine_mode: default_engine_mode(),
             speaker_verification_enabled: true,
             speaker_threshold: default_speaker_threshold(),
