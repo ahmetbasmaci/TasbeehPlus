@@ -1029,7 +1029,10 @@ mod tests {
     fn untracked_built_in_dhikr_is_offered_by_name() {
         let dhikrs = sample_dhikrs();
         let offer = |text: &str| find_untracked_dhikr(text, &dhikrs);
-        assert_eq!(offer("لا حول ولا قوة إلا بالله").as_deref(), Some("لا حول ولا قوة إلا بالله"));
+        assert_eq!(
+            offer("لا حول ولا قوة إلا بالله").as_deref(),
+            Some("لا حول ولا قوة إلا بالله العلي العظيم")
+        );
         assert_eq!(offer("لا إله إلا الله"), None, "already tracked");
         assert_eq!(offer("إنا لله وإنا إليه راجعون"), None);
         assert_eq!(offer("والله ما بعرف إن شاء الله بكرا"), None);
