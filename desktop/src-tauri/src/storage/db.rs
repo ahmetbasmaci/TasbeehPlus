@@ -117,7 +117,7 @@ impl Database {
                 [],
             )?;
             conn.execute(
-                "UPDATE app_settings SET settings_json = json_set(settings_json, '$.palette', 'warm')
+                "UPDATE app_settings SET settings_json = json_set(settings_json, '$.palette', 'slate')
                  WHERE id = 1 AND json_extract(settings_json, '$.palette') IS NULL;",
                 [],
             )?;

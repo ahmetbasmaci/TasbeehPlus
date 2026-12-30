@@ -41,6 +41,10 @@ const HUD_VISIBLE_WIRDS: usize = 3;
 static HUD_PROGRAMMATIC_MOVE: AtomicBool = AtomicBool::new(false);
 static HUD_MOVE_SEQ: AtomicU64 = AtomicU64::new(0);
 static EXPLICIT_EXIT: AtomicBool = AtomicBool::new(false);
+static APP_READY: AtomicBool = AtomicBool::new(false);
+static HUD_CREATING: AtomicBool = AtomicBool::new(false);
+static OVERLAY_CREATING: AtomicBool = AtomicBool::new(false);
+static MAIN_CREATING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -191,7 +195,7 @@ pub fn dismiss_current_overlay(app: &AppHandle) {
     } else {
         *CURRENT_OVERLAY.lock() = None;
         if let Some(win) = app.get_webview_window("overlay") {
-            let _ = win.destroy();
+            let _ = win.hide();
         }
     }
 }
@@ -246,26 +250,44 @@ fn display_overlay_item(app: &AppHandle, item: OverlayItem) {
         return;
     }
 
-    let builder = WebviewWindowBuilder::new(
-        app,
-        "overlay",
-        WebviewUrl::App("overlay.html".into()),
-    )
-    .title("تنبيه تسبيح بلس")
-    .inner_size(width, height)
-    .position(x, y)
-    .decorations(false)
-    .transparent(true)
-    .shadow(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .resizable(false)
-    .focused(false)
-    .visible(true);
+    let create_overlay = move |app_handle: AppHandle| {
+        let builder = WebviewWindowBuilder::new(
+            &app_handle,
+            "overlay",
+            WebviewUrl::App("overlay.html".into()),
+        )
+        .title("تنبيه تسبيح بلس")
+        .inner_size(width, height)
+        .position(x, y)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focused(false)
+        .visible(true);
 
-    if let Err(err) = builder.build() {
-        logger::log("OVERLAY", &format!("Failed to create overlay window: {err}"));
-        *CURRENT_OVERLAY.lock() = None;
+        if let Err(err) = builder.build() {
+            logger::log("OVERLAY", &format!("Failed to create overlay window: {err}"));
+            *CURRENT_OVERLAY.lock() = None;
+        }
+        OVERLAY_CREATING.store(false, Ordering::SeqCst);
+    };
+
+    if OVERLAY_CREATING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    // Creating a WebView2 window synchronously inside a Windows IPC/UI callback deadlocks WebView2.
+    if APP_READY.load(Ordering::SeqCst) {
+        let app_clone = app.clone();
+        thread::spawn(move || create_overlay(app_clone));
+    } else {
+        create_overlay(app.clone());
     }
 }
 
@@ -364,8 +386,10 @@ pub fn show_celebration_overlay(app: &AppHandle, payload: &CelebrationPayload) {
 
 pub fn sync_hud_window(app: &AppHandle, hud: &HudSettings, active_wird_count: usize) {
     if !hud.enabled {
+        // Hide instead of destroy so toggling the HUD off/on is instantaneous (0ms) and
+        // never triggers WebView2 teardown/recreation deadlocks on Windows.
         if let Some(win) = app.get_webview_window("hud") {
-            let _ = win.destroy();
+            let _ = win.hide();
         }
         return;
     }
@@ -398,14 +422,30 @@ pub fn sync_hud_window(app: &AppHandle, hud: &HudSettings, active_wird_count: us
     let (monitors, primary) = monitor_areas_for_app(app);
     let (x, y) = resolve_hud_position(hud, width, height, &monitors, primary);
 
-    HUD_PROGRAMMATIC_MOVE.store(true, Ordering::SeqCst);
-    let win = if let Some(existing) = app.get_webview_window("hud") {
+    if let Some(existing) = app.get_webview_window("hud") {
+        HUD_PROGRAMMATIC_MOVE.store(true, Ordering::SeqCst);
         let _ = existing.set_size(LogicalSize::new(width, height));
         let _ = existing.set_position(LogicalPosition::new(x, y));
         let _ = existing.emit("tasbeeh://hud-config", hud);
-        existing
-    } else {
-        let builder = WebviewWindowBuilder::new(app, "hud", WebviewUrl::App("hud.html".into()))
+        let _ = existing.set_always_on_top(true);
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_ignore_cursor_events(hud.click_through);
+        HUD_PROGRAMMATIC_MOVE.store(false, Ordering::SeqCst);
+        return;
+    }
+
+    if HUD_CREATING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let hud_clone = hud.clone();
+    let create_hud = move |app_handle: AppHandle| {
+        HUD_PROGRAMMATIC_MOVE.store(true, Ordering::SeqCst);
+        let builder = WebviewWindowBuilder::new(&app_handle, "hud", WebviewUrl::App("hud.html".into()))
             .title("العدّاد العائم — تسبيح بلس")
             .inner_size(width, height)
             .position(x, y)
@@ -420,21 +460,26 @@ pub fn sync_hud_window(app: &AppHandle, hud: &HudSettings, active_wird_count: us
         match builder.build() {
             Ok(created) => {
                 vibrancy::apply_hud_acrylic(&created, true);
-                created
+                let _ = created.set_always_on_top(true);
+                let _ = created.show();
+                let _ = created.set_ignore_cursor_events(hud_clone.click_through);
+                let _ = created.emit("tasbeeh://hud-config", &hud_clone);
             }
             Err(err) => {
                 logger::log("HUD", &format!("Failed to create HUD window: {err}"));
-                HUD_PROGRAMMATIC_MOVE.store(false, Ordering::SeqCst);
-                return;
             }
         }
+        HUD_PROGRAMMATIC_MOVE.store(false, Ordering::SeqCst);
+        HUD_CREATING.store(false, Ordering::SeqCst);
     };
 
-    let _ = win.set_always_on_top(true);
-    let _ = win.set_ignore_cursor_events(hud.click_through);
-    let _ = win.show();
-    let _ = win.set_ignore_cursor_events(hud.click_through);
-    HUD_PROGRAMMATIC_MOVE.store(false, Ordering::SeqCst);
+    // Creating a WebView2 window synchronously inside a Windows IPC/UI callback deadlocks WebView2.
+    if APP_READY.load(Ordering::SeqCst) {
+        let app_clone = app.clone();
+        thread::spawn(move || create_hud(app_clone));
+    } else {
+        create_hud(app.clone());
+    }
 }
 
 pub fn show_main_window(app: &AppHandle) {
@@ -442,6 +487,13 @@ pub fn show_main_window(app: &AppHandle) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        return;
+    }
+
+    if MAIN_CREATING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         return;
     }
 
@@ -456,21 +508,32 @@ pub fn show_main_window(app: &AppHandle) {
         .map(|s| s.theme != "light")
         .unwrap_or(true);
 
-    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-        .title("تسبيح بلس")
-        .inner_size(target_w, target_h)
-        .min_inner_size(780.0, 520.0)
-        .center()
-        .visible(true);
+    let create_main = move |app_handle: AppHandle| {
+        let builder = WebviewWindowBuilder::new(&app_handle, "main", WebviewUrl::App("index.html".into()))
+            .title("تسبيح بلس")
+            .inner_size(target_w, target_h)
+            .min_inner_size(780.0, 520.0)
+            .center()
+            .visible(true);
 
-    match builder.build() {
-        Ok(win) => {
-            vibrancy::apply_main_window_chrome(&win, is_dark);
-            let _ = win.set_focus();
+        match builder.build() {
+            Ok(win) => {
+                vibrancy::apply_main_window_chrome(&win, is_dark);
+                let _ = win.set_focus();
+            }
+            Err(err) => {
+                logger::log("APP", &format!("Failed to create main window: {err}"));
+            }
         }
-        Err(err) => {
-            logger::log("APP", &format!("Failed to create main window: {err}"));
-        }
+        MAIN_CREATING.store(false, Ordering::SeqCst);
+    };
+
+    // Tray & IPC callbacks run on the Windows UI thread; spawn off-thread after setup to avoid WebView2 deadlock.
+    if APP_READY.load(Ordering::SeqCst) {
+        let app_clone = app.clone();
+        thread::spawn(move || create_main(app_clone));
+    } else {
+        create_main(app.clone());
     }
 }
 
@@ -718,6 +781,7 @@ pub fn run() {
             if !started_from_autostart || !startup_settings.onboarded {
                 show_main_window(&handle);
             }
+            APP_READY.store(true, Ordering::SeqCst);
 
             Ok(())
         })
@@ -771,7 +835,17 @@ pub fn run() {
                 }
                 if window.label() == "hud" {
                     api.prevent_close();
-                    let _ = window.destroy();
+                    let _ = window.hide();
+                    if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        if let Ok(mut settings) = state.db.get_settings() {
+                            if settings.hud.enabled {
+                                settings.hud.enabled = false;
+                                let _ = state.db.save_settings(&settings);
+                                state.pipeline.set_hud_settings(settings.hud.clone());
+                                let _ = window.app_handle().emit("tasbeeh://settings-updated", &settings);
+                            }
+                        }
+                    }
                     return;
                 }
                 let state = window.state::<AppState>();

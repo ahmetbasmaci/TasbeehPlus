@@ -26,7 +26,7 @@ pub fn apply_hud_acrylic(win: &WebviewWindow, enabled: bool) {
             let raw = hwnd.0 as isize;
             win_impl::set_rounded_corners(raw);
             if enabled {
-                win_impl::set_acrylic_blur(raw, 0x99_1c1a17);
+                win_impl::set_acrylic_blur(raw, 0x99_221f1c);
             } else {
                 win_impl::disable_accent(raw);
             }

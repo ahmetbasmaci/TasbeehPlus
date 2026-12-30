@@ -75,9 +75,9 @@ export function DesignPage() {
               label={text.palette}
               value={palette}
               options={[
+                { value: 'slate', label: text.paletteSlate },
                 { value: 'warm', label: text.paletteWarm },
                 { value: 'emerald', label: text.paletteEmerald },
-                { value: 'slate', label: text.paletteSlate },
               ]}
               onChange={setPalette}
             />

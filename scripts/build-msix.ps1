@@ -85,15 +85,18 @@ try {
     $srcImg.Dispose()
 }
 
+$Version = (Get-Content (Join-Path $ProjectRoot "desktop\src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json).version
+$MsixVersion = "$Version.0"
 $ManifestSrc = Join-Path $ProjectRoot "store\AppxManifest.template.xml"
-Copy-Item $ManifestSrc (Join-Path $OutDir "AppxManifest.xml") -Force
+$ManifestText = (Get-Content $ManifestSrc -Raw) -creplace 'Version="[^"]+"', "Version=`"$MsixVersion`""
+[IO.File]::WriteAllText((Join-Path $OutDir "AppxManifest.xml"), $ManifestText)
 
 $MakeAppx = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter "makeappx.exe" -Recurse -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -match "\\x64\\makeappx\.exe$" } |
     Sort-Object FullName | Select-Object -Last 1
 
 if ($MakeAppx) {
-    $MsixOut = Join-Path $ProjectRoot "desktop\src-tauri\target\TasbeehPlus_3.0.0.0_x64.msix"
+    $MsixOut = Join-Path $ProjectRoot "desktop\src-tauri\target\TasbeehPlus_${MsixVersion}_x64.msix"
     if (Test-Path $MsixOut) { Remove-Item $MsixOut -Force }
     & $MakeAppx.FullName pack /o /d $OutDir /p $MsixOut
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

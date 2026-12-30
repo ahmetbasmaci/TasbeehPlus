@@ -47,9 +47,9 @@ const THEMES: { value: ThemeChoice; label: string }[] = [
   { value: 'system', label: text.themeSystem },
 ];
 const PALETTES: { value: PaletteChoice; label: string }[] = [
+  { value: 'slate', label: text.paletteSlate },
   { value: 'warm', label: text.paletteWarm },
   { value: 'emerald', label: text.paletteEmerald },
-  { value: 'slate', label: text.paletteSlate },
 ];
 const LAYOUTS: { value: HudLayout; label: string }[] = [
   { value: 'detailed', label: text.layoutDetailed },

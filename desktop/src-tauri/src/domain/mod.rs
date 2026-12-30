@@ -448,7 +448,7 @@ fn default_theme() -> String {
     "dark".to_string()
 }
 fn default_palette() -> String {
-    "warm".to_string()
+    "slate".to_string()
 }
 fn default_engine_mode() -> String {
     "fastconformer".to_string()

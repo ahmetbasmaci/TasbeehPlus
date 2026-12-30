@@ -105,7 +105,7 @@ export const DEFAULT_APP_SETTINGS = {
   autoUpdate: true,
   onboarded: false,
   theme: 'dark' as const,
-  palette: 'warm' as const,
+  palette: 'slate' as const,
   meetingModeEnabled: true,
   streakGraceEnabled: true,
   hud: DEFAULT_HUD_SETTINGS,

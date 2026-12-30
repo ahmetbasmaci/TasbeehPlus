@@ -15,7 +15,7 @@ function readTheme(): ThemeChoice {
 
 function readPalette(): PaletteChoice {
   const saved = localStorage.getItem(PALETTE_KEY);
-  return saved === 'emerald' || saved === 'slate' ? saved : 'warm';
+  return saved === 'warm' || saved === 'emerald' ? saved : 'slate';
 }
 
 function apply() {
