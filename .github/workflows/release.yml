@@ -18,7 +18,7 @@ jobs:
 
       - uses: pnpm/action-setup@v4
         with:
-          version: 9
+          version: 12
 
       - uses: actions/setup-node@v4
         with:
@@ -47,13 +47,30 @@ jobs:
 
       - name: Rust unit tests (pure-CPU)
         working-directory: desktop/src-tauri
-        run: cargo test --lib -- --test-threads=1 --skip pro_hybrid_whisper_turbo --skip fastconformer_cpu --skip redimnet2_cpu
+        shell: pwsh
+        run: |
+          $sherpa = Resolve-Path "..\..\models\sherpa-cpu\sherpa-onnx-v2.0.4-win-x64-shared-MD-Release-no-tts-lib\lib"
+          $env:PATH = "$sherpa;$env:PATH"
+          cargo test --lib --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $testExes = Get-ChildItem -Path "target\debug" -Recurse -Filter "tasbeehplus_desktop_lib*.exe" -ErrorAction SilentlyContinue
+          foreach ($exe in $testExes) {
+            Get-ChildItem -Path $sherpa -Filter "*.dll" | ForEach-Object {
+              Copy-Item $_.FullName -Destination $exe.DirectoryName -Force
+            }
+          }
+          cargo test --lib -- --test-threads=1 --skip pro_hybrid_whisper_turbo --skip fastconformer_cpu --skip redimnet2_cpu
 
       - name: Optional SignPath.io Authenticode signing (tags only)
-        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNPATH_API_TOKEN != ''
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
           SIGNPATH_ORG_ID: ${{ secrets.SIGNPATH_ORG_ID }}
           SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
         run: |
-          Write-Host "Ready to invoke signpath/github-action-submit-signing-request once SignPath Foundation approval is active."
+          if ($env:SIGNPATH_API_TOKEN) {
+            Write-Host "Ready to invoke signpath/github-action-submit-signing-request once SignPath Foundation approval is active."
+          } else {
+            Write-Host "SignPath secrets not configured yet; skipping optional Authenticode signing."
+          }
