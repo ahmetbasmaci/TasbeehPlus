@@ -1,0 +1,59 @@
+name: Release & Verify
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile
+
+      - name: Design system check & TypeScript
+        working-directory: desktop
+        run: |
+          pnpm check:design
+          pnpm exec tsc --noEmit
+          pnpm build
+          pnpm build:site
+
+      - name: Verify Python model downloader syntax & fetch Sherpa CPU runtime
+        run: |
+          python -m py_compile training/download_universal_models.py
+          python training/download_universal_models.py
+
+      - name: Rust unit tests (pure-CPU)
+        working-directory: desktop/src-tauri
+        run: cargo test --lib -- --test-threads=1 --skip pro_hybrid_whisper_turbo --skip fastconformer_cpu --skip redimnet2_cpu
+
+      - name: Optional SignPath.io Authenticode signing (tags only)
+        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNPATH_API_TOKEN != ''
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG_ID: ${{ secrets.SIGNPATH_ORG_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+        run: |
+          Write-Host "Ready to invoke signpath/github-action-submit-signing-request once SignPath Foundation approval is active."

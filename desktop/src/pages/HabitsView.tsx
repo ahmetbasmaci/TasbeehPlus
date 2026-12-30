@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react';
 import { BarChart3, Clock, Moon } from 'lucide-react';
-import { Badge, BarChart, Card, DataTable, EmptyState, ProgressBar, SelectField } from '../components/ui';
+import { Badge, BarChart, Card, DataTable, EmptyState, ProgressBar, SelectField, Skeleton } from '../components/ui';
+import { UI_LIMITS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
 import { tauriBridge } from '../services/tauriBridge';
 import { useTasbeehStore } from '../store/useTasbeehStore';
 import type { HabitsReport, HourHabit } from '../types/models';
 
 const text = APP_STRINGS.habits;
-/** Matches HabitsReport::MIN_DAYS in Rust: fewer days say nothing about habits. */
-const MIN_DAYS = 3;
-const PEAKS = 3;
 const ALL = 0;
 
 const clock = (hour: number) => `${String(hour % 24).padStart(2, '0')}:00`;
@@ -19,15 +17,19 @@ function peakHours(byHour: number[]): number[] {
     .map((count, hour) => ({ count, hour }))
     .filter((h) => h.count > 0)
     .sort((a, b) => b.count - a.count)
-    .slice(0, PEAKS)
+    .slice(0, UI_LIMITS.HABITS_PEAK_COUNT)
     .map((h) => h.hour);
 }
 
-/** Waking hours that always passed without dhikr, neighbours joined: [from, to). */
+export function isQuietHourForSettings(hour: number, enabled: boolean, start: number, end: number): boolean {
+  if (!enabled) return false;
+  return start <= end ? hour >= start && hour < end : hour >= start || hour < end;
+}
+
 function emptyRanges(hours: HourHabit[], isQuiet: (hour: number) => boolean): [number, number][] {
   const ranges: [number, number][] = [];
   hours.forEach((h, hour) => {
-    if (isQuiet(hour) || h.days < MIN_DAYS || h.activeDays > 0) return;
+    if (isQuiet(hour) || h.days < UI_LIMITS.HABITS_MIN_DAYS || h.activeDays > 0) return;
     const last = ranges.at(-1);
     if (last?.[1] === hour) last[1] = hour + 1;
     else ranges.push([hour, hour + 1]);
@@ -53,7 +55,7 @@ export function HabitsView() {
     };
   }, [todayTotal]);
 
-  if (!habits || !settings) return null;
+  if (!habits || !settings) return <Skeleton rows={4} />;
   const counted = habits.dhikrs.filter((d) => d.byHour.some((n) => n > 0));
   if (counted.length === 0) {
     return (
@@ -65,15 +67,21 @@ export function HabitsView() {
 
   const shown = counted.filter((d) => picked === ALL || d.dhikrId === picked);
   const byHour = Array.from({ length: 24 }, (_, h) => shown.reduce((sum, d) => sum + d.byHour[h], 0));
-  const { quietHoursStart: start, quietHoursEnd: end } = settings;
-  const isQuiet = (h: number) => (start <= end ? h >= start && h < end : h >= start || h < end);
+  const { quietHoursEnabled, quietHoursStart: start, quietHoursEnd: end } = settings;
+  const isQuiet = (h: number) => isQuietHourForSettings(h, quietHoursEnabled, start, end);
   const awake = habits.hours.map((h, hour) => ({ ...h, hour })).filter((h) => !isQuiet(h.hour) && h.days > 0);
-  const enoughDays = awake.some((h) => h.days >= MIN_DAYS);
+  const enoughDays = awake.some((h) => h.days >= UI_LIMITS.HABITS_MIN_DAYS);
   const empty = emptyRanges(habits.hours, isQuiet);
-  const rarest = [...awake].sort((a, b) => a.activeDays / a.days - b.activeDays / b.days).slice(0, PEAKS);
+  const rarest = [...awake].sort((a, b) => a.activeDays / a.days - b.activeDays / b.days).slice(0, UI_LIMITS.HABITS_PEAK_COUNT);
   const goals = habits.dhikrs
     .filter((d) => d.goalDays > 0)
     .sort((a, b) => b.completedDays - a.completedDays || b.completedDays / b.goalDays - a.completedDays / a.goalDays);
+
+  const emptyHint = !enoughDays
+    ? undefined
+    : quietHoursEnabled
+      ? text.emptyHint(clock(start), clock(end))
+      : text.emptyHintAllHours;
 
   return (
     <>
@@ -122,8 +130,8 @@ export function HabitsView() {
         <BarChart label={text.peakTitle} data={byHour.map((count, h) => ({ key: String(h), label: clock(h), count }))} />
       </Card>
 
-      <Card title={text.emptyTitle} hint={enoughDays ? text.emptyHint(clock(start), clock(end)) : undefined}>
-        {!enoughDays && <p className="text-body text-ink-2">{text.needDays(MIN_DAYS)}</p>}
+      <Card title={text.emptyTitle} hint={emptyHint}>
+        {!enoughDays && <p className="text-body text-ink-2">{text.needDays(UI_LIMITS.HABITS_MIN_DAYS)}</p>}
         {enoughDays && (
           <>
             <p className="mb-3 text-body text-ink">{empty.length > 0 ? text.emptyFound : text.emptyNone}</p>

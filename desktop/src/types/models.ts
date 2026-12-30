@@ -35,10 +35,44 @@ export interface WirdProgress {
   dailyTarget: number;
   targetDays: number;
   daysElapsed: number;
+  isDurationFinished?: boolean;
   progressPercent: number;
   isCompletedToday: boolean;
   celebrationEnabled: boolean;
   virtue: DhikrVirtue | null;
+}
+
+export interface QueueStepTemplate {
+  dhikrKey: string;
+  phrase: string;
+  target: number;
+  source: string;
+}
+
+export interface QueueTemplate {
+  id: string;
+  title: string;
+  description: string;
+  steps: QueueStepTemplate[];
+  isCustom: boolean;
+}
+
+export interface QueueStepState {
+  dhikrId: number;
+  dhikrKey: string;
+  phrase: string;
+  count: number;
+  target: number;
+  source: string;
+  done: boolean;
+}
+
+export interface ActiveQueueSession {
+  queueId: string;
+  title: string;
+  currentStep: number;
+  steps: QueueStepState[];
+  completed: boolean;
 }
 
 export interface DailyPoint {
@@ -114,8 +148,10 @@ export interface DashboardSnapshot {
   wirds: WirdProgress[];
   dailyHistory: DailyPoint[];
   streakDays: number;
+  graceDaysUsedThisWeek?: number;
   suggestedPhrases: string[];
   hasVoiceProfile: boolean;
+  activeQueue?: ActiveQueueSession | null;
 }
 
 export interface PipelineStatus {
@@ -127,9 +163,10 @@ export interface PipelineStatus {
   executionProvider: string;
   lastLatencyMs: number;
   statusMessage: string;
-  /** The heavier second model is on this computer. */
   accurateAvailable: boolean;
   isReconnecting?: boolean;
+  snoozeUntilEpochMs?: number | null;
+  meetingQuietReason?: string | null;
 }
 
 export interface DhikrHit {
@@ -150,7 +187,6 @@ export interface RecognitionEvent {
   isPartial: boolean;
   classifierConfidence: number | null;
   decisionSource: string;
-  /** A known dhikr that was said but is not in the user's wird. */
   untrackedDhikr: string | null;
   hits: DhikrHit[];
 }
@@ -159,6 +195,11 @@ export interface FeedbackReportResult {
   savedWavPath: string;
   totalFeedbackClips: number;
   snapshot: DashboardSnapshot;
+}
+
+export interface FeedbackStorageInfo {
+  clipCount: number;
+  totalBytes: number;
 }
 
 export interface AudioDeviceInfo {
@@ -171,6 +212,8 @@ export type HudLayout = 'detailed' | 'compact' | 'minimal';
 export type HudPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'custom';
 export type HudScale = 'sm' | 'md' | 'lg';
 export type HudAccent = 'emerald' | 'gold' | 'obsidian';
+export type ThemeChoice = 'dark' | 'light' | 'system';
+export type PaletteChoice = 'warm' | 'emerald' | 'slate';
 
 export interface HudSettings {
   enabled: boolean;
@@ -186,6 +229,8 @@ export interface HudSettings {
   toggleShortcut: string;
   lockShortcut: string;
   micShortcut: string;
+  countShortcut: string;
+  monitorName: string | null;
   customX: number | null;
   customY: number | null;
 }
@@ -211,6 +256,10 @@ export interface AppSettings {
   launchOnStartup: boolean;
   autoUpdate: boolean;
   onboarded: boolean;
+  theme: ThemeChoice;
+  palette: PaletteChoice;
+  meetingModeEnabled: boolean;
+  streakGraceEnabled: boolean;
   hud: HudSettings;
 }
 
@@ -220,10 +269,10 @@ export interface UpdateState {
   currentVersion: string;
   status: UpdateStatus;
   availableVersion: string | null;
-  /** Downloaded and checked, waiting for the user. */
   readyVersion: string | null;
   progressPercent: number | null;
   errorMessage: string | null;
+  managedByStore?: boolean;
 }
 
 export interface CelebrationPayload {
@@ -241,6 +290,10 @@ export interface ReminderPayload {
   remaining: number | null;
   allWirdsDone: boolean;
 }
+
+export type OverlayItem =
+  | { kind: 'reminder'; id: number; data: ReminderPayload }
+  | { kind: 'celebration'; id: number; data: CelebrationPayload };
 
 export interface UndoResult {
   dhikrName: string | null;

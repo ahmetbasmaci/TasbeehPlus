@@ -31,7 +31,7 @@ $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
 
 Push-Location (Join-Path $ProjectRoot "desktop")
 try {
-    npx tauri bundle --bundles nsis --config src-tauri/installer.conf.json
+    pnpm exec tauri bundle --bundles nsis --config src-tauri/installer.conf.json
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
     Pop-Location

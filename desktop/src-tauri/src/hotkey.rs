@@ -13,6 +13,51 @@ pub enum HotkeyAction {
     ToggleVisible,
     ToggleLock,
     ToggleMic,
+    ManualCount,
+}
+
+const RESERVED_SHORTCUTS: &[&str] = &[
+    "ctrl+c",
+    "ctrl+v",
+    "ctrl+x",
+    "ctrl+z",
+    "ctrl+y",
+    "ctrl+a",
+    "ctrl+s",
+    "ctrl+p",
+    "alt+tab",
+    "alt+f4",
+    "shift+tab",
+];
+
+fn normalize_shortcut_key(spec: &str) -> String {
+    spec.split('+')
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+pub fn is_forbidden_shortcut(spec: &str) -> bool {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let norm = normalize_shortcut_key(trimmed);
+    if RESERVED_SHORTCUTS.contains(&norm.as_str()) {
+        return true;
+    }
+    // Reject Shift+<single letter or digit> without Ctrl/Alt/Win (breaks normal uppercase typing)
+    let parts: Vec<&str> = norm.split('+').collect();
+    let has_safe_mod = parts
+        .iter()
+        .any(|p| matches!(*p, "ctrl" | "control" | "alt" | "win" | "meta" | "super"));
+    let has_shift = parts.iter().any(|p| *p == "shift");
+    let main_key = parts.last().copied().unwrap_or("");
+    if has_shift && !has_safe_mod && main_key.len() == 1 && main_key.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return true;
+    }
+    false
 }
 
 fn validate_shortcuts(hud: &HudSettings) -> Result<(), String> {
@@ -20,18 +65,48 @@ fn validate_shortcuts(hud: &HudSettings) -> Result<(), String> {
         hud.toggle_shortcut.trim(),
         hud.lock_shortcut.trim(),
         hud.mic_shortcut.trim(),
+        hud.count_shortcut.trim(),
     ];
+    for entry in entries {
+        if is_forbidden_shortcut(entry) {
+            return Err("هذا الاختصار محجوز لوظائف أساسية في ويندوز أو الكتابة. اختر اختصاراً آخر.".to_string());
+        }
+    }
     for i in 0..entries.len() {
         if entries[i].is_empty() {
             continue;
         }
+        let ni = normalize_shortcut_key(entries[i]);
         for j in (i + 1)..entries.len() {
-            if entries[i] == entries[j] {
-                return Err("هذا الاختصار مستخدم للأمر الآخر. اختر اختصاراً مختلفاً.".to_string());
+            if !entries[j].is_empty() && ni == normalize_shortcut_key(entries[j]) {
+                return Err("هذا الاختصار مستخدم لأمر آخر. اختر اختصاراً مختلفاً.".to_string());
             }
         }
     }
     Ok(())
+}
+
+/// Clears any forbidden or duplicate shortcuts (used when importing untrusted backups).
+pub fn sanitize_shortcuts(hud: &mut HudSettings) {
+    let defaults = HudSettings::default();
+    if is_forbidden_shortcut(&hud.toggle_shortcut) {
+        hud.toggle_shortcut = defaults.toggle_shortcut.clone();
+    }
+    if is_forbidden_shortcut(&hud.lock_shortcut) {
+        hud.lock_shortcut = defaults.lock_shortcut.clone();
+    }
+    if is_forbidden_shortcut(&hud.mic_shortcut) {
+        hud.mic_shortcut = defaults.mic_shortcut.clone();
+    }
+    if is_forbidden_shortcut(&hud.count_shortcut) {
+        hud.count_shortcut.clear();
+    }
+    if validate_shortcuts(hud).is_err() {
+        hud.toggle_shortcut = defaults.toggle_shortcut;
+        hud.lock_shortcut = defaults.lock_shortcut;
+        hud.mic_shortcut = defaults.mic_shortcut;
+        hud.count_shortcut.clear();
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -54,6 +129,7 @@ impl HotkeyManager {
                 hud.toggle_shortcut.clone(),
                 hud.lock_shortcut.clone(),
                 hud.mic_shortcut.clone(),
+                hud.count_shortcut.clone(),
             ];
             let (rebind_tx, rebind_rx) = bounded::<Rebind>(8);
             let (tid_tx, tid_rx) = bounded::<u32>(1);
@@ -90,6 +166,9 @@ impl HotkeyManager {
         }
         if prev.mic_shortcut != next.mic_shortcut {
             self.update_shortcut(HotkeyAction::ToggleMic, &next.mic_shortcut)?;
+        }
+        if prev.count_shortcut != next.count_shortcut {
+            self.update_shortcut(HotkeyAction::ManualCount, &next.count_shortcut)?;
         }
         Ok(())
     }
@@ -148,11 +227,17 @@ pub fn keep_current_position(app: &AppHandle, hud: &mut HudSettings) {
     let Some(win) = app.get_webview_window("hud") else {
         return;
     };
-    if let (Ok(pos), Ok(Some(mon))) = (win.outer_position(), win.primary_monitor()) {
+    let monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten());
+    if let (Ok(pos), Some(mon)) = (win.outer_position(), monitor) {
         let scale = mon.scale_factor();
         hud.position = "custom".to_string();
-        hud.custom_x = Some(pos.x as f64 / scale);
-        hud.custom_y = Some(pos.y as f64 / scale);
+        hud.monitor_name = mon.name().cloned();
+        hud.custom_x = Some((pos.x as f64 / scale).round());
+        hud.custom_y = Some((pos.y as f64 / scale).round());
     }
 }
 
@@ -178,6 +263,7 @@ mod win_impl {
             HotkeyAction::ToggleVisible => (1001, 1002),
             HotkeyAction::ToggleLock => (1003, 1004),
             HotkeyAction::ToggleMic => (1005, 1006),
+            HotkeyAction::ManualCount => (1007, 1008),
         }
     }
 
@@ -310,6 +396,9 @@ mod win_impl {
         if spec.trim().is_empty() {
             return Ok(());
         }
+        if super::is_forbidden_shortcut(spec) {
+            return Err("هذا الاختصار محجوز لوظائف أساسية في ويندوز أو الكتابة.".to_string());
+        }
         let (mods, vk, numpad_alias) = parse_shortcut(spec)?;
         if unsafe { RegisterHotKey(std::ptr::null_mut(), id, mods, vk) } == 0 {
             return Err(format!(
@@ -327,7 +416,7 @@ mod win_impl {
 
     pub fn run_hotkey_loop(
         app: AppHandle,
-        [mut visible, mut lock, mut mic]: [String; 3],
+        [mut visible, mut lock, mut mic, mut count]: [String; 4],
         rebind_rx: Receiver<Rebind>,
         tid_tx: Sender<u32>,
     ) {
@@ -343,6 +432,7 @@ mod win_impl {
             (HotkeyAction::ToggleVisible, &visible),
             (HotkeyAction::ToggleLock, &lock),
             (HotkeyAction::ToggleMic, &mic),
+            (HotkeyAction::ManualCount, &count),
         ] {
             if let Err(err) = register(action, spec) {
                 crate::logger::log("HOTKEY", &err);
@@ -358,6 +448,7 @@ mod win_impl {
                 match msg.w_param as i32 {
                     1003 | 1004 => toggle_hud_lock(&app),
                     1005 | 1006 => crate::toggle_mic(&app),
+                    1007 | 1008 => crate::silent_manual_count(&app),
                     _ => toggle_hud(&app),
                 }
             } else if msg.message == WM_APP_REBIND {
@@ -366,6 +457,7 @@ mod win_impl {
                         HotkeyAction::ToggleVisible => &mut visible,
                         HotkeyAction::ToggleLock => &mut lock,
                         HotkeyAction::ToggleMic => &mut mic,
+                        HotkeyAction::ManualCount => &mut count,
                     };
                     let res = register(action, &spec);
                     if res.is_ok() {
@@ -378,7 +470,7 @@ mod win_impl {
             }
         }
 
-        for id in 1001..=1006 {
+        for id in 1001..=1008 {
             unsafe {
                 UnregisterHotKey(std::ptr::null_mut(), id);
             }
@@ -408,5 +500,27 @@ mod tests {
         empty_allowed.toggle_shortcut.clear();
         empty_allowed.mic_shortcut.clear();
         assert!(validate_shortcuts(&empty_allowed).is_ok());
+    }
+
+    #[test]
+    fn rejects_reserved_system_and_typing_shortcuts() {
+        for bad in ["Ctrl+C", "ctrl+v", "Ctrl+Z", "Ctrl+A", "Ctrl+S", "Alt+F4", "Alt+Tab", "Shift+Tab", "Shift+A", "Shift+k"] {
+            assert!(is_forbidden_shortcut(bad), "expected {bad} to be rejected");
+        }
+        for good in ["Ctrl+Alt+0", "Ctrl+Alt+1", "Ctrl+Alt+2", "Ctrl+Alt+Space", "Ctrl+Shift+M", "F9"] {
+            assert!(!is_forbidden_shortcut(good), "expected {good} to be allowed");
+        }
+        let mut hud = HudSettings {
+            toggle_shortcut: "Ctrl+C".into(),
+            lock_shortcut: "Alt+F4".into(),
+            mic_shortcut: "Shift+A".into(),
+            count_shortcut: "Ctrl+V".into(),
+            ..HudSettings::default()
+        };
+        sanitize_shortcuts(&mut hud);
+        assert_eq!(hud.toggle_shortcut, "Ctrl+Alt+0");
+        assert_eq!(hud.lock_shortcut, "Ctrl+Alt+1");
+        assert_eq!(hud.mic_shortcut, "Ctrl+Alt+2");
+        assert!(hud.count_shortcut.is_empty());
     }
 }

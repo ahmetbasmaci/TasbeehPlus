@@ -127,8 +127,10 @@ html.overlay-mode #root {
 }
 
 /* The download page scrolls like any web page; the app's windows never do. */
-html.page-mode {
-  scroll-behavior: smooth;
+@media (prefers-reduced-motion: no-preference) {
+  html.page-mode {
+    scroll-behavior: smooth;
+  }
 }
 html.page-mode,
 html.page-mode body,

@@ -9,14 +9,21 @@ export const APP_ROUTES = {
   DESIGN: '/design',
 } as const;
 
+export const APP_LINKS = {
+  REPO: 'https://github.com/ahmetbasmaci/TasbeehPlus',
+  RELEASES: 'https://github.com/ahmetbasmaci/TasbeehPlus/releases',
+  DOWNLOAD: 'https://github.com/ahmetbasmaci/TasbeehPlus/releases/latest/download/TasbeehPlus-setup.exe',
+  ACTIONS: 'https://github.com/ahmetbasmaci/TasbeehPlus/actions',
+  SITE: 'https://tasbeehplus.pages.dev',
+  SIGNPATH_URL: 'https://signpath.org/apply',
+  MS_STORE_REGISTER: 'https://developer.microsoft.com/en-us/microsoft-store/register/',
+} as const;
+
 export const TAURI_EVENTS = {
   AUDIO_LEVEL: 'tasbeeh://audio-level',
   PIPELINE_STATUS: 'tasbeeh://pipeline-status',
   SPEECH_PROCESSED: 'tasbeeh://speech-processed',
-  WIRD_CELEBRATION: 'tasbeeh://wird-celebration',
-  REMINDER_TICK: 'tasbeeh://reminder-tick',
-  OVERLAY_REMINDER: 'tasbeeh://overlay-reminder',
-  OVERLAY_CELEBRATION: 'tasbeeh://overlay-celebration',
+  OVERLAY_ITEM: 'tasbeeh://overlay-item',
   HUD_CONFIG: 'tasbeeh://hud-config',
   SNAPSHOT_UPDATED: 'tasbeeh://snapshot-updated',
   SETTINGS_UPDATED: 'tasbeeh://settings-updated',
@@ -33,21 +40,34 @@ export const UI_LIMITS = {
   WHISPER_ENROLL_SECONDS: 7,
   TOAST_MS: 7000,
   DEFAULT_TARGET: 100,
+  MAX_DAILY_TARGET: 100_000,
   MIC_TEST_REPEATS: 10,
+  MIC_TEST_QUIET_PEAK: 0.12,
   OVERLAY_AUTO_DISMISS_MS: 10000,
   REMINDER_AUTO_DISMISS_MS: 10000,
   HUD_HIT_FLASH_MS: 3600,
   HUD_IGNORE_FLASH_MS: 2200,
+  HUD_MIN_OPACITY: 0.55,
+  HUD_SAFE_MIN_OPACITY: 0.72,
   TODAY_VISIBLE_WIRDS: 4,
   /** Matches HUD_VISIBLE_WIRDS in lib.rs, which sizes the window. */
   HUD_VISIBLE_WIRDS: 3,
+  QUICK_TARGETS: [100, 300, 500, 1000] as const,
+  DURATIONS: [7, 30, 40, 100, 365] as const,
+  HABITS_MIN_DAYS: 3,
+  HABITS_PEAK_COUNT: 3,
+  SAMPLE_RING_TARGET: 33,
+  SAMPLE_RING_INTERVAL_MS: 160,
+  COMPACT_COUNT_MAX: 9999,
+  SNOOZE_MINUTES: [30, 60] as const,
+  HUD_ZOOM: { sm: 0.9, md: 1, lg: 1.14 } as const,
 } as const;
 
 export const DEFAULT_HUD_SETTINGS = {
   enabled: true,
   layout: 'detailed' as const,
   position: 'top-left' as const,
-  opacity: 0.84,
+  opacity: 0.88,
   scale: 'sm' as const,
   accent: 'emerald' as const,
   clickThrough: false,
@@ -57,13 +77,16 @@ export const DEFAULT_HUD_SETTINGS = {
   toggleShortcut: 'Ctrl+Alt+0',
   lockShortcut: 'Ctrl+Alt+1',
   micShortcut: 'Ctrl+Alt+2',
-  customX: null,
-  customY: null,
+  countShortcut: '',
+  monitorName: null as string | null,
+  customX: null as number | null,
+  customY: null as number | null,
 };
 
 export const DEFAULT_APP_SETTINGS = {
+  microphoneDeviceIndex: 0,
   microphoneDeviceName: null as string | null,
-  engineMode: ENGINE_MODES.ACCURATE,
+  engineMode: ENGINE_MODES.FAST,
   speakerVerificationEnabled: true,
   speakerThreshold: 0.48,
   vadThreshold: 0.25,
@@ -80,6 +103,10 @@ export const DEFAULT_APP_SETTINGS = {
   minimizeToTray: true,
   launchOnStartup: true,
   autoUpdate: true,
-  onboarded: true,
+  onboarded: false,
+  theme: 'dark' as const,
+  palette: 'warm' as const,
+  meetingModeEnabled: true,
+  streakGraceEnabled: true,
   hud: DEFAULT_HUD_SETTINGS,
 };

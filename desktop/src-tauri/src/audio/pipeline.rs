@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use anyhow::{anyhow, Result};
 use chrono::{Local, Utc};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
-use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
+use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter};
 
@@ -20,8 +20,9 @@ use crate::audio::listener::{ListenContext, Recognition, TasbeehListener};
 use crate::audio::resample::StreamResampler;
 use crate::config::AppPaths;
 use crate::domain::matcher::{find_untracked_dhikr, is_pure_casual_filler_transcript, match_dhikrs};
+use crate::domain::queues::ActiveQueueSession;
 use crate::domain::{
-    AppSettings, AudioDeviceInfo, DhikrHit, DhikrItem, FeedbackReportResult,
+    AppSettings, AudioDeviceInfo, DhikrHit, DhikrItem, FeedbackReportResult, FeedbackStorageInfo,
     PipelineStatus, RecognitionEvent, UserVoiceProfile,
 };
 use crate::storage::db::Database;
@@ -77,6 +78,7 @@ unsafe impl Send for CaptureState {}
 struct SharedRuntime {
     settings: AppSettings,
     active_dhikrs: Vec<DhikrItem>,
+    active_queue: Option<ActiveQueueSession>,
     voice_profile: Option<UserVoiceProfile>,
     status: PipelineStatus,
     enrollment_buffer: Vec<f32>,
@@ -93,12 +95,15 @@ pub struct AudioPipeline {
     is_enrolling: Arc<AtomicBool>,
     audio_error: Arc<AtomicBool>,
     last_audio_ms: Arc<AtomicU64>,
+    latest_level_bits: Arc<AtomicU32>,
+    snooze_until_ms: Arc<AtomicI64>,
     epoch_start: Instant,
     shutdown_flag: Arc<AtomicBool>,
     job_tx: Sender<WorkerJob>,
     capture: Arc<Mutex<Option<CaptureState>>>,
     _worker_handle: JoinHandle<()>,
     _watchdog_handle: JoinHandle<()>,
+    _meter_handle: JoinHandle<()>,
 }
 
 struct StreamContext {
@@ -107,9 +112,9 @@ struct StreamContext {
     is_enrolling: Arc<AtomicBool>,
     audio_error: Arc<AtomicBool>,
     last_audio_ms: Arc<AtomicU64>,
+    latest_level_bits: Arc<AtomicU32>,
     epoch_start: Instant,
     job_tx: Sender<WorkerJob>,
-    app: AppHandle,
 }
 
 fn select_input_device(settings: &AppSettings) -> Result<cpal::Device> {
@@ -166,14 +171,13 @@ fn open_capture_stream(settings: &AppSettings, ctx: &StreamContext) -> Result<Ca
     let is_paused = Arc::clone(&ctx.is_paused);
     let is_enrolling = Arc::clone(&ctx.is_enrolling);
     let last_audio_ms = Arc::clone(&ctx.last_audio_ms);
+    let latest_level_bits = Arc::clone(&ctx.latest_level_bits);
     let epoch_start = ctx.epoch_start;
     let job_tx = ctx.job_tx.clone();
-    let app_handle = ctx.app.clone();
 
     let mut resampler = StreamResampler::new(input_sr, channels);
-    let mut last_level_emit = Instant::now();
 
-    // Runs on the real-time audio thread: resample and hand over, nothing heavier.
+    // Runs on the real-time audio thread: zero IPC emits, bounded non-blocking enqueue.
     let mut on_audio = move |interleaved: &[f32]| {
         last_audio_ms.store(epoch_start.elapsed().as_millis() as u64, Ordering::Relaxed);
         let mono = resampler.process(interleaved);
@@ -181,16 +185,17 @@ fn open_capture_stream(settings: &AppSettings, ctx: &StreamContext) -> Result<Ca
             return;
         }
 
-        if last_level_emit.elapsed() >= Duration::from_millis(33) {
-            let level = (compute_rms(&mono) * 5.2).clamp(0.0, 1.0);
-            let _ = app_handle.emit("tasbeeh://audio-level", level);
-            last_level_emit = Instant::now();
-        }
+        let level = (compute_rms(&mono) * 5.2).clamp(0.0, 1.0);
+        latest_level_bits.store(level.to_bits(), Ordering::Relaxed);
 
         if is_enrolling.load(Ordering::Relaxed) {
-            shared.lock().enrollment_buffer.extend_from_slice(&mono);
+            if let Some(mut guard) = shared.try_lock() {
+                if guard.enrollment_buffer.len() < TARGET_SAMPLE_RATE as usize * 20 {
+                    guard.enrollment_buffer.extend_from_slice(&mono);
+                }
+            }
         } else if !is_paused.load(Ordering::Relaxed) {
-            let _ = job_tx.send(WorkerJob::Audio(mono));
+            let _ = job_tx.try_send(WorkerJob::Audio(mono));
         }
     };
 
@@ -255,24 +260,29 @@ impl AudioPipeline {
             status_message: "جاري تهيئة المحرك العالمي...".to_string(),
             accurate_available: paths.has_turbo_whisper_models(),
             is_reconnecting: false,
+            snooze_until_epoch_ms: None,
+            meeting_quiet_reason: None,
         };
 
         let shared = Arc::new(Mutex::new(SharedRuntime {
             settings: settings.clone(),
             active_dhikrs,
+            active_queue: None,
             voice_profile,
             status: initial_status,
             enrollment_buffer: Vec::new(),
             recent_clips: VecDeque::with_capacity(MAX_RECENT_CLIPS),
         }));
 
-        // Unbounded: the worker always drains everything before decoding, so audio is never dropped.
-        let (job_tx, job_rx) = unbounded::<WorkerJob>();
+        // Bounded queue prevents unbounded RAM growth while a slow engine reloads.
+        let (job_tx, job_rx) = bounded::<WorkerJob>(256);
         let is_listening = Arc::new(AtomicBool::new(false));
         let is_paused = Arc::new(AtomicBool::new(false));
         let is_enrolling = Arc::new(AtomicBool::new(false));
         let audio_error = Arc::new(AtomicBool::new(false));
         let last_audio_ms = Arc::new(AtomicU64::new(0));
+        let latest_level_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let snooze_until_ms = Arc::new(AtomicI64::new(0));
         let epoch_start = Instant::now();
         let shutdown_flag = Arc::new(AtomicBool::new(false));
         let capture = Arc::new(Mutex::new(None));
@@ -294,10 +304,13 @@ impl AudioPipeline {
         let wd_enrolling = Arc::clone(&is_enrolling);
         let wd_error = Arc::clone(&audio_error);
         let wd_last_ms = Arc::clone(&last_audio_ms);
+        let wd_level_bits = Arc::clone(&latest_level_bits);
+        let wd_snooze = Arc::clone(&snooze_until_ms);
         let wd_shutdown = Arc::clone(&shutdown_flag);
         let wd_capture = Arc::clone(&capture);
         let wd_tx = job_tx.clone();
         let wd_app = app.clone();
+        let wd_db = db.clone();
 
         let watchdog_handle = thread::Builder::new()
             .name("tasbeeh-audio-watchdog".into())
@@ -309,6 +322,61 @@ impl AudioPipeline {
                     if wd_shutdown.load(Ordering::SeqCst) {
                         break;
                     }
+
+                    // Check timed snooze auto-resume
+                    let snooze_at = wd_snooze.load(Ordering::Relaxed);
+                    if snooze_at > 0 && Utc::now().timestamp_millis() >= snooze_at {
+                        wd_snooze.store(0, Ordering::SeqCst);
+                        let settings = wd_shared.lock().settings.clone();
+                        let ctx = StreamContext {
+                            shared: Arc::clone(&wd_shared),
+                            is_paused: Arc::clone(&wd_paused),
+                            is_enrolling: Arc::clone(&wd_enrolling),
+                            audio_error: Arc::clone(&wd_error),
+                            last_audio_ms: Arc::clone(&wd_last_ms),
+                            latest_level_bits: Arc::clone(&wd_level_bits),
+                            epoch_start,
+                            job_tx: wd_tx.clone(),
+                        };
+                        if let Ok(cap) = open_capture_stream(&settings, &ctx) {
+                            *wd_capture.lock() = Some(cap);
+                            wd_listening.store(true, Ordering::SeqCst);
+                            wd_paused.store(false, Ordering::SeqCst);
+                            let st = {
+                                let mut guard = wd_shared.lock();
+                                guard.status.is_listening = true;
+                                guard.status.is_paused = false;
+                                guard.status.snooze_until_epoch_ms = None;
+                                guard.status.status_message = "يستمع الآن".to_string();
+                                guard.status.clone()
+                            };
+                            let _ = wd_app.emit("tasbeeh://pipeline-status", &st);
+                            crate::sync_tray_tooltip(&wd_app, &st);
+                            crate::play_sound_if_enabled(&wd_app, crate::sound::SoundEffect::MicOn);
+                        }
+                    }
+
+                    // Refresh quiet meeting / fullscreen indicator cleanly
+                    let meeting_reason = wd_db
+                        .get_settings()
+                        .ok()
+                        .filter(|s| s.meeting_mode_enabled)
+                        .and_then(|_| crate::focus_guard::active_focus_reason())
+                        .map(str::to_string);
+                    {
+                        let mut changed = None;
+                        {
+                            let mut guard = wd_shared.lock();
+                            if guard.status.meeting_quiet_reason != meeting_reason {
+                                guard.status.meeting_quiet_reason = meeting_reason;
+                                changed = Some(guard.status.clone());
+                            }
+                        }
+                        if let Some(st) = changed {
+                            let _ = wd_app.emit("tasbeeh://pipeline-status", &st);
+                        }
+                    }
+
                     if !wd_listening.load(Ordering::SeqCst)
                         || wd_paused.load(Ordering::SeqCst)
                         || wd_enrolling.load(Ordering::SeqCst)
@@ -347,9 +415,9 @@ impl AudioPipeline {
                         is_enrolling: Arc::clone(&wd_enrolling),
                         audio_error: Arc::clone(&wd_error),
                         last_audio_ms: Arc::clone(&wd_last_ms),
+                        latest_level_bits: Arc::clone(&wd_level_bits),
                         epoch_start,
                         job_tx: wd_tx.clone(),
-                        app: wd_app.clone(),
                     };
                     match open_capture_stream(&settings, &ctx) {
                         Ok(cap) => {
@@ -388,6 +456,36 @@ impl AudioPipeline {
                 }
             })?;
 
+        // Lightweight level meter broadcaster (~12 Hz, only while a window is actually open and visible).
+        let meter_app = app.clone();
+        let meter_level = Arc::clone(&latest_level_bits);
+        let meter_listening = Arc::clone(&is_listening);
+        let meter_shutdown = Arc::clone(&shutdown_flag);
+        let meter_handle = thread::Builder::new()
+            .name("tasbeeh-level-meter".into())
+            .spawn(move || {
+                let mut last_sent = -1.0f32;
+                loop {
+                    thread::sleep(Duration::from_millis(80));
+                    if meter_shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let has_visible_window = crate::has_visible_meter_window(&meter_app);
+                    if !has_visible_window {
+                        continue;
+                    }
+                    let level = if meter_listening.load(Ordering::Relaxed) {
+                        f32::from_bits(meter_level.load(Ordering::Relaxed))
+                    } else {
+                        0.0
+                    };
+                    if (level - last_sent).abs() > 0.015 || (level == 0.0 && last_sent != 0.0) {
+                        last_sent = level;
+                        let _ = meter_app.emit("tasbeeh://audio-level", level);
+                    }
+                }
+            })?;
+
         Ok(Arc::new(Self {
             paths,
             db,
@@ -398,12 +496,15 @@ impl AudioPipeline {
             is_enrolling,
             audio_error,
             last_audio_ms,
+            latest_level_bits,
+            snooze_until_ms,
             epoch_start,
             shutdown_flag,
             job_tx,
             capture,
             _worker_handle: worker_handle,
             _watchdog_handle: watchdog_handle,
+            _meter_handle: meter_handle,
         }))
     }
 
@@ -435,6 +536,112 @@ impl AudioPipeline {
 
     pub fn status(&self) -> PipelineStatus {
         self.shared.lock().status.clone()
+    }
+
+    pub fn is_listening(&self) -> bool {
+        self.is_listening.load(Ordering::SeqCst)
+    }
+
+    pub fn active_queue(&self) -> Option<ActiveQueueSession> {
+        self.shared.lock().active_queue.clone()
+    }
+
+    pub fn set_active_queue(&self, session: Option<ActiveQueueSession>) {
+        self.shared.lock().active_queue = session;
+    }
+
+    pub fn advance_queue_hit(&self, dhikr_id: i64, delta: i64) -> (bool, bool, Option<ActiveQueueSession>) {
+        let mut guard = self.shared.lock();
+        let Some(session) = guard.active_queue.as_mut() else {
+            return (false, false, None);
+        };
+        let (step_done, queue_done) = session.record_hit(dhikr_id, delta);
+        let cloned = Some(session.clone());
+        if queue_done {
+            guard.active_queue = None;
+        }
+        (step_done, queue_done, cloned)
+    }
+
+    pub fn skip_queue_step(&self) -> Option<ActiveQueueSession> {
+        let mut guard = self.shared.lock();
+        let session = guard.active_queue.as_mut()?;
+        session.skip_step();
+        let cloned = session.clone();
+        if session.completed {
+            guard.active_queue = None;
+            return None;
+        }
+        Some(cloned)
+    }
+
+    pub fn snooze_listening(&self, minutes: u32) -> PipelineStatus {
+        let mins = minutes.clamp(1, 480) as i64;
+        let until_ms = Utc::now().timestamp_millis() + mins * 60_000;
+        self.snooze_until_ms.store(until_ms, Ordering::SeqCst);
+        self.is_listening.store(false, Ordering::SeqCst);
+        self.is_paused.store(false, Ordering::SeqCst);
+        self.audio_error.store(false, Ordering::SeqCst);
+        *self.capture.lock() = None;
+        let _ = self.job_tx.try_send(WorkerJob::FlushAudio);
+        self.latest_level_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        let _ = self.app.emit("tasbeeh://audio-level", 0.0f32);
+
+        let st = {
+            let mut guard = self.shared.lock();
+            guard.status.is_listening = false;
+            guard.status.is_paused = false;
+            guard.status.is_reconnecting = false;
+            guard.status.snooze_until_epoch_ms = Some(until_ms);
+            guard.status.status_message = format!("متوقف مؤقتاً ({mins} دقيقة)");
+            guard.status.clone()
+        };
+        self.emit_status(&st);
+        st
+    }
+
+    pub fn cancel_snooze(&self) -> Result<PipelineStatus> {
+        self.snooze_until_ms.store(0, Ordering::SeqCst);
+        {
+            let mut guard = self.shared.lock();
+            guard.status.snooze_until_epoch_ms = None;
+        }
+        self.start_listening()
+    }
+
+    pub fn feedback_storage_info(&self) -> FeedbackStorageInfo {
+        let mut clip_count = 0usize;
+        let mut total_bytes = 0u64;
+        fn walk(dir: &Path, count: &mut usize, bytes: &mut u64) {
+            if let Ok(entries) = fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        walk(&path, count, bytes);
+                    } else if let Ok(meta) = path.metadata() {
+                        if path.extension().and_then(|e| e.to_str()) == Some("wav") {
+                            *count += 1;
+                        }
+                        *bytes += meta.len();
+                    }
+                }
+            }
+        }
+        walk(&self.paths.feedback_dir, &mut clip_count, &mut total_bytes);
+        FeedbackStorageInfo {
+            clip_count,
+            total_bytes,
+        }
+    }
+
+    pub fn clear_feedback_clips(&self) -> Result<FeedbackStorageInfo> {
+        if self.paths.feedback_dir.exists() {
+            fs::remove_dir_all(&self.paths.feedback_dir)?;
+        }
+        Ok(FeedbackStorageInfo {
+            clip_count: 0,
+            total_bytes: 0,
+        })
     }
 
     pub fn refresh_dhikrs(&self) {
@@ -515,15 +722,16 @@ impl AudioPipeline {
         }
 
         let settings = self.shared.lock().settings.clone();
+        self.snooze_until_ms.store(0, Ordering::SeqCst);
         let ctx = StreamContext {
             shared: Arc::clone(&self.shared),
             is_paused: Arc::clone(&self.is_paused),
             is_enrolling: Arc::clone(&self.is_enrolling),
             audio_error: Arc::clone(&self.audio_error),
             last_audio_ms: Arc::clone(&self.last_audio_ms),
+            latest_level_bits: Arc::clone(&self.latest_level_bits),
             epoch_start: self.epoch_start,
             job_tx: self.job_tx.clone(),
-            app: self.app.clone(),
         };
         let cap = open_capture_stream(&settings, &ctx)?;
 
@@ -536,6 +744,7 @@ impl AudioPipeline {
             guard.status.is_listening = true;
             guard.status.is_paused = false;
             guard.status.is_reconnecting = false;
+            guard.status.snooze_until_epoch_ms = None;
             guard.status.status_message = "يستمع الآن".to_string();
             guard.status.clone()
         };
@@ -543,40 +752,24 @@ impl AudioPipeline {
         Ok(st)
     }
 
+    /// Unified stop/pause: releases the microphone stream cleanly so Bluetooth headsets
+    /// return to high-quality A2DP stereo mode immediately.
     pub fn pause_listening(&self) -> PipelineStatus {
-        self.is_paused.store(true, Ordering::SeqCst);
-        let _ = self.job_tx.send(WorkerJob::FlushAudio);
-        let st = {
-            let mut guard = self.shared.lock();
-            guard.status.is_paused = true;
-            guard.status.status_message = "متوقف مؤقتاً".to_string();
-            guard.status.clone()
-        };
-        self.emit_status(&st);
-        st
+        self.stop_listening()
     }
 
     pub fn resume_listening(&self) -> PipelineStatus {
-        if !self.is_listening.load(Ordering::SeqCst) {
-            return self.start_listening().unwrap_or_else(|_| self.status());
-        }
-        self.is_paused.store(false, Ordering::SeqCst);
-        let st = {
-            let mut guard = self.shared.lock();
-            guard.status.is_paused = false;
-            guard.status.status_message = "يستمع الآن".to_string();
-            guard.status.clone()
-        };
-        self.emit_status(&st);
-        st
+        self.start_listening().unwrap_or_else(|_| self.status())
     }
 
     pub fn stop_listening(&self) -> PipelineStatus {
+        self.snooze_until_ms.store(0, Ordering::SeqCst);
         self.is_listening.store(false, Ordering::SeqCst);
         self.is_paused.store(false, Ordering::SeqCst);
         self.audio_error.store(false, Ordering::SeqCst);
         *self.capture.lock() = None;
-        let _ = self.job_tx.send(WorkerJob::FlushAudio);
+        let _ = self.job_tx.try_send(WorkerJob::FlushAudio);
+        self.latest_level_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
         let _ = self.app.emit("tasbeeh://audio-level", 0.0f32);
 
         let st = {
@@ -584,6 +777,7 @@ impl AudioPipeline {
             guard.status.is_listening = false;
             guard.status.is_paused = false;
             guard.status.is_reconnecting = false;
+            guard.status.snooze_until_epoch_ms = None;
             guard.status.status_message = if guard.status.models_ready {
                 "متوقف".to_string()
             } else {
@@ -845,7 +1039,7 @@ fn run_ai_worker(
         }
     };
 
-    let reporter = Reporter { db, app, shared: Arc::clone(&shared) };
+    let reporter = Reporter { db: db.clone(), app, shared: Arc::clone(&shared) };
     let verifier = spawn_verifier(reporter.clone());
     let mut listener = TasbeehListener::new(&paths, &initial_settings).ok();
     let mut results: Vec<Recognition> = Vec::new();
@@ -868,11 +1062,17 @@ fn run_ai_worker(
 
         let (settings, dhikrs, voice_profile) = {
             let guard = shared.lock();
-            (
-                guard.settings.clone(),
-                guard.active_dhikrs.clone(),
-                guard.voice_profile.clone(),
-            )
+            let mut list = guard.active_dhikrs.clone();
+            if let Some(q) = guard.active_queue.as_ref() {
+                if let Some(step) = q.steps.get(q.current_step) {
+                    if !list.iter().any(|d| d.id == step.dhikr_id) {
+                        if let Ok(Some(item)) = db.get_dhikr_by_id(step.dhikr_id) {
+                            list.push(item);
+                        }
+                    }
+                }
+            }
+            (guard.settings.clone(), list, guard.voice_profile.clone())
         };
         if let (Some(eng), Some(live)) = (engine.as_mut(), listener.as_mut()) {
             let mut ctx = ListenContext {
@@ -957,21 +1157,60 @@ struct Reporter {
 
 impl Reporter {
     fn publish(&self, result: Recognition, settings: &AppSettings) {
+        let mut queue_updated = false;
+        let mut queue_celebration = None;
+        let mut step_completed_sound = false;
+
         for hit in &result.hits {
             if let Ok(Some(celebration)) = self.db.record_tasbeeh(
                 hit.dhikr_id,
                 hit.count,
                 1,
-                &result.transcript,
+                &hit.matched_text,
                 result.speaker_similarity,
                 settings.celebrations_enabled,
             ) {
                 crate::show_celebration_overlay(&self.app, &celebration);
             }
+
+            let (step_done, queue_done, next_q) = {
+                let mut guard = self.shared.lock();
+                if let Some(session) = guard.active_queue.as_mut() {
+                    let (sd, qd) = session.record_hit(hit.dhikr_id, hit.count);
+                    let cloned = session.clone();
+                    if qd {
+                        guard.active_queue = None;
+                    }
+                    (sd, qd, Some(cloned))
+                } else {
+                    (false, false, None)
+                }
+            };
+            if let Some(q) = next_q {
+                if step_done || queue_done || q.steps.iter().any(|s| s.dhikr_id == hit.dhikr_id) {
+                    queue_updated = true;
+                }
+                if queue_done {
+                    queue_celebration = Some(crate::domain::CelebrationPayload {
+                        dhikr_name: q.title,
+                        daily_target: q.steps.iter().map(|s| s.target).sum(),
+                        all_wirds_completed: false,
+                    });
+                } else if step_done {
+                    step_completed_sound = true;
+                }
+            }
+        }
+
+        if step_completed_sound {
+            crate::play_sound_if_enabled(&self.app, crate::sound::SoundEffect::StepComplete);
+        }
+        if let Some(cel) = queue_celebration {
+            crate::show_celebration_overlay(&self.app, &cel);
         }
 
         let clip_id = NEXT_CLIP_ID.fetch_add(1, Ordering::Relaxed);
-        {
+        let active_queue_clone = {
             let mut guard = self.shared.lock();
             guard.status.last_latency_ms = result.latency_ms;
             if guard.recent_clips.len() >= MAX_RECENT_CLIPS {
@@ -984,7 +1223,8 @@ impl Reporter {
                 hits: result.hits.clone(),
                 already_reported: false,
             });
-        }
+            guard.active_queue.clone()
+        };
 
         let untracked_dhikr = if result.hits.is_empty() && result.speaker_accepted {
             let active = self.shared.lock().active_dhikrs.clone();
@@ -1007,6 +1247,14 @@ impl Reporter {
             hits: result.hits,
         };
         let _ = self.app.emit("tasbeeh://speech-processed", &event);
+
+        // Broadcast one authoritative snapshot so main + HUD stay perfectly in sync without racing.
+        if !event.hits.is_empty() || queue_updated {
+            if let Ok(mut snap) = self.db.get_dashboard_snapshot() {
+                snap.active_queue = active_queue_clone;
+                let _ = self.app.emit("tasbeeh://snapshot-updated", &snap);
+            }
+        }
     }
 }
 
@@ -1153,7 +1401,7 @@ fn compute_enrolled_profile(
     }
 
     Ok(UserVoiceProfile {
-        display_name: std::env::var("USERNAME").unwrap_or_else(|_| "User".into()),
+        display_name: "local_user".to_string(),
         embedding: primary,
         prototypes,
         sample_count: total_samples,

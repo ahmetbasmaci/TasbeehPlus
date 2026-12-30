@@ -1,14 +1,19 @@
 import { useEffect, useState } from 'react';
-import { BarChart3 } from 'lucide-react';
+import { BarChart3, Shield, Share2 } from 'lucide-react';
 import {
+  Badge,
   BarChart,
+  Button,
   Card,
   DataTable,
   DayCalendar,
+  Dialog,
   EmptyState,
   GrowthChart,
   PageHeader,
   Segmented,
+  ShareCard,
+  Skeleton,
   StatTile,
   TextField,
   TrendBars,
@@ -53,7 +58,6 @@ function versus({ totalCount, previousTotal }: StatsReport, day: boolean): strin
 }
 
 function weekdayAverages(days: ChartBucket[]): ChartBucket[] {
-  // Saturday first, as in the calendar.
   return [6, 0, 1, 2, 3, 4, 5].map((day) => {
     const same = days.filter((d) => weekday(d.key) === day);
     const sum = same.reduce((total, d) => total + d.count, 0);
@@ -63,16 +67,52 @@ function weekdayAverages(days: ChartBucket[]): ChartBucket[] {
 
 export function StatsPage() {
   const [view, setView] = useState<View>('period');
+  const [sharing, setSharing] = useState(false);
+  const snapshot = useTasbeehStore((s) => s.snapshot);
+  const savePngCard = useTasbeehStore((s) => s.savePngCard);
+  const topDhikr =
+    snapshot?.dhikrs.reduce<(typeof snapshot.dhikrs)[number] | null>(
+      (best, d) => (!best || d.allTimeCount > best.allTimeCount ? d : best),
+      null,
+    )?.displayName ?? null;
+
   return (
     <>
-      <PageHeader title={text.title} action={<Segmented label={text.view} value={view} options={VIEWS} onChange={setView} />} />
+      <PageHeader
+        title={text.title}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            {snapshot && (
+              <Button size="sm" variant="quiet" icon={Share2} onClick={() => setSharing(true)}>
+                {text.shareCard}
+              </Button>
+            )}
+            <Segmented label={text.view} value={view} options={VIEWS} onChange={setView} />
+          </div>
+        }
+      />
       {view === 'period' ? <PeriodView /> : <HabitsView />}
+      {sharing && snapshot && (
+        <Dialog title={text.shareTitle} onClose={() => setSharing(false)}>
+          <p className="mb-4 text-body text-ink-2">{text.shareHint}</p>
+          <ShareCard
+            totalCount={snapshot.allTimeTotal}
+            streakDays={snapshot.streakDays}
+            topDhikr={topDhikr}
+            onSavePng={(bytes) => {
+              void savePngCard(bytes);
+              setSharing(false);
+            }}
+          />
+        </Dialog>
+      )}
     </>
   );
 }
 
 function PeriodView() {
   const snapshot = useTasbeehStore((s) => s.snapshot);
+  const graceEnabled = useTasbeehStore((s) => s.settings?.streakGraceEnabled ?? true);
   const [period, setPeriod] = useState<StatsPeriod>('week');
   const [shape, setShape] = useState<Shape>('bars');
   const [from, setFrom] = useState(() => localDate(6));
@@ -91,7 +131,7 @@ function PeriodView() {
     };
   }, [period, custom, from, to, snapshot?.todayTotal]);
 
-  if (!snapshot || !report) return null;
+  if (!snapshot || !report) return <Skeleton rows={5} />;
   const { series, days, totalCount } = report;
   const oneDay = report.startDate === report.endDate;
   const isToday = oneDay && report.startDate === localDate(0);
@@ -106,13 +146,18 @@ function PeriodView() {
 
   return (
     <>
-      <div className="flex flex-wrap items-end gap-4">
-        <Segmented label={text.period} value={period} options={PERIODS} onChange={setPeriod} />
-        {custom && (
-          <>
-            <TextField label={text.from} type="date" value={from} max={to} onChange={(e) => e.target.value && setFrom(e.target.value)} />
-            <TextField label={text.to} type="date" value={to} min={from} max={localDate(0)} onChange={(e) => e.target.value && setTo(e.target.value)} />
-          </>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex flex-wrap items-end gap-4">
+          <Segmented label={text.period} value={period} options={PERIODS} onChange={setPeriod} />
+          {custom && (
+            <>
+              <TextField label={text.from} type="date" value={from} max={to} onChange={(e) => e.target.value && setFrom(e.target.value)} />
+              <TextField label={text.to} type="date" value={to} min={from} max={localDate(0)} onChange={(e) => e.target.value && setTo(e.target.value)} />
+            </>
+          )}
+        </div>
+        {graceEnabled && (
+          <Badge icon={Shield}>{text.graceBadge(snapshot.graceDaysUsedThisWeek ?? 0)}</Badge>
         )}
       </div>
       <div className={oneDay ? 'grid grid-cols-2 gap-4 lg:grid-cols-4' : 'grid grid-cols-2 gap-4 lg:grid-cols-3'}>

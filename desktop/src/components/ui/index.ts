@@ -5,4 +5,5 @@ export * from './Feedback';
 export * from './Fields';
 export * from './Hud';
 export * from './Progress';
+export * from './ShareCard';
 export * from './Surface';

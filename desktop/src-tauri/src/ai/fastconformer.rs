@@ -128,6 +128,8 @@ pub struct FastConformerEngine {
     mel_filters: Vec<f32>, // [80 * 257] row-major
     hann_window: Vec<f32>, // [400] periodic Hann
     fft: Arc<dyn Fft<f32>>,
+    cached_hotwords_key: String,
+    cached_hotword_trie: HotwordTrie,
     pub num_threads: usize,
 }
 
@@ -176,14 +178,18 @@ impl FastConformerEngine {
             .map(|n| n.get().clamp(2, 4))
             .unwrap_or(4);
 
-        let session = Session::builder()
+        let mut builder = Session::builder()
             .map_err(|e| anyhow!("ORT session builder error: {e}"))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| anyhow!("ORT opt level error: {e}"))?
             .with_intra_threads(num_threads)
             .map_err(|e| anyhow!("ORT intra threads error: {e}"))?
             .with_inter_threads(1)
-            .map_err(|e| anyhow!("ORT inter threads error: {e}"))?
+            .map_err(|e| anyhow!("ORT inter threads error: {e}"))?;
+        if let Ok(no_spin) = builder.clone().with_config_entry("session.intra_op.allow_spinning", "0") {
+            builder = no_spin;
+        }
+        let session = builder
             .commit_from_file(&paths.fastconformer_model)
             .map_err(|e| {
                 anyhow!(
@@ -211,6 +217,8 @@ impl FastConformerEngine {
             mel_filters,
             hann_window,
             fft,
+            cached_hotwords_key: String::new(),
+            cached_hotword_trie: HotwordTrie::from_sequences(&[]),
             num_threads,
         })
     }
@@ -290,13 +298,18 @@ impl FastConformerEngine {
             prev_greedy = Some(best_id);
         }
 
-        let hotword_seqs: Vec<Vec<usize>> = hotword_phrases
-            .iter()
-            .map(|p| self.encode_phrase_tokens(p))
-            .filter(|s| s.len() >= 2)
-            .collect();
-        let trie = HotwordTrie::from_sequences(&hotword_seqs);
-        let best_tokens = self.decode_ctc_prefix_beam(&log_probs, t_out, vocab_size, &trie);
+        let hotwords_key = hotword_phrases.join("\n");
+        if hotwords_key != self.cached_hotwords_key {
+            let hotword_seqs: Vec<Vec<usize>> = hotword_phrases
+                .iter()
+                .map(|p| self.encode_phrase_tokens(p))
+                .filter(|s| s.len() >= 2)
+                .collect();
+            self.cached_hotword_trie = HotwordTrie::from_sequences(&hotword_seqs);
+            self.cached_hotwords_key = hotwords_key;
+        }
+        let best_tokens =
+            self.decode_ctc_prefix_beam(&log_probs, t_out, vocab_size, &self.cached_hotword_trie);
 
         let words = self.time_words(&best_tokens, &log_probs, t_out, vocab_size);
         let text = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");

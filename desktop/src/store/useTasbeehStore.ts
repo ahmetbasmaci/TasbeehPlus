@@ -2,15 +2,16 @@ import { create } from 'zustand';
 import { UI_LIMITS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
 import { tauriBridge } from '../services/tauriBridge';
+import { syncAppearance } from '../services/theme';
 import type {
   AppSettings,
   AudioDeviceInfo,
-  CelebrationPayload,
   DashboardSnapshot,
+  FeedbackStorageInfo,
   HudSettings,
   PipelineStatus,
+  QueueTemplate,
   RecognitionEvent,
-  ReminderPayload,
   UpdateState,
   WirdProgress,
 } from '../types/models';
@@ -21,19 +22,21 @@ export interface Notice {
   undo?: () => Promise<void>;
 }
 
+let noticeSeq = 1;
+let snapshotReqSeq = 0;
+
 interface TasbeehState {
   snapshot: DashboardSnapshot | null;
   status: PipelineStatus;
   settings: AppSettings | null;
   microphones: AudioDeviceInfo[];
+  queueTemplates: QueueTemplate[];
+  feedbackInfo: FeedbackStorageInfo | null;
   audioLevel: number;
-  /** The dhikr shown in the middle: the last one counted, or the one the user picked. */
   focusDhikrId: number | null;
   liveFeed: RecognitionEvent[];
   reportedClipIds: number[];
   notice: Notice | null;
-  celebration: CelebrationPayload | null;
-  reminder: ReminderPayload | null;
   enrollProgress: number;
   isEnrolling: boolean;
   errorMessage: string | null;
@@ -43,6 +46,8 @@ interface TasbeehState {
   hydrate: () => Promise<void>;
   refreshSnapshot: () => Promise<void>;
   refreshMicrophones: () => Promise<void>;
+  refreshFeedbackInfo: () => Promise<void>;
+  clearFeedbackClips: () => Promise<void>;
   setAudioLevel: (level: number) => void;
   setStatus: (status: PipelineStatus) => void;
   setSettings: (settings: AppSettings) => void;
@@ -55,24 +60,30 @@ interface TasbeehState {
   installUpdate: () => Promise<void>;
   exportBackup: () => Promise<void>;
   importBackup: () => Promise<void>;
+  exportSyncBundle: () => Promise<void>;
+  importSyncBundle: () => Promise<void>;
+  savePngCard: (bytes: number[]) => Promise<void>;
   restoreDefaultWirds: () => Promise<void>;
+  startQueue: (queueId: string) => Promise<void>;
+  skipQueueStep: () => Promise<void>;
+  stopQueue: () => Promise<void>;
   setFocus: (dhikrId: number) => void;
   showNotice: (text: string, undo?: () => Promise<void>) => void;
   dismissNotice: () => void;
   dismissError: () => void;
   undoLast: (dhikrId: number) => Promise<void>;
-  triggerCelebration: (payload: CelebrationPayload) => void;
-  dismissCelebration: () => void;
-  showReminder: (payload: ReminderPayload) => void;
-  dismissReminder: () => void;
   togglePrimaryListening: () => Promise<void>;
+  snoozeListening: (minutes: number) => Promise<void>;
+  cancelSnooze: () => Promise<void>;
   stopListening: () => Promise<void>;
   incrementManual: (dhikrId: number) => Promise<void>;
   createWird: (phrase: string, dailyTarget: number, targetDays: number, celebrationEnabled: boolean) => Promise<void>;
+  renewWird: (wird: WirdProgress) => Promise<void>;
   deleteWird: (wird: WirdProgress) => Promise<void>;
   saveSettings: (next: AppSettings) => Promise<void>;
   updateHudSettings: (hud: HudSettings) => Promise<void>;
   toggleHud: () => Promise<void>;
+  unlockHud: () => Promise<void>;
   startVoiceEnrollment: (mode?: 'normal' | 'whisper') => Promise<void>;
   clearVoiceProfile: () => Promise<void>;
   reportFalsePositive: (clipId: number) => Promise<void>;
@@ -96,13 +107,13 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
   status: DEFAULT_STATUS,
   settings: null,
   microphones: [],
+  queueTemplates: [],
+  feedbackInfo: null,
   audioLevel: 0,
   focusDhikrId: null,
   liveFeed: [],
   reportedClipIds: [],
   notice: null,
-  celebration: null,
-  reminder: null,
   enrollProgress: 0,
   isEnrolling: false,
   errorMessage: null,
@@ -113,14 +124,17 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
-        const [snapshot, status, settings, microphones, update] = await Promise.all([
+        const [snapshot, status, settings, microphones, update, queueTemplates, feedbackInfo] = await Promise.all([
           tauriBridge.getDashboardSnapshot(),
           tauriBridge.getPipelineStatus(),
           tauriBridge.getSettings(),
           tauriBridge.listMicrophones(),
           tauriBridge.getUpdateState(),
+          tauriBridge.listQueueTemplates(),
+          tauriBridge.getFeedbackStorageInfo(),
         ]);
-        set({ snapshot, status, settings, microphones, update, errorMessage: null });
+        syncAppearance(settings.theme, settings.palette);
+        set({ snapshot, status, settings, microphones, update, queueTemplates, feedbackInfo, errorMessage: null });
         return;
       } catch (err) {
         lastErr = err;
@@ -131,9 +145,12 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
   },
 
   refreshSnapshot: async () => {
+    const seq = ++snapshotReqSeq;
     try {
       const snapshot = await tauriBridge.getDashboardSnapshot();
-      set({ snapshot });
+      if (seq === snapshotReqSeq) {
+        set({ snapshot });
+      }
     } catch {
       // Ignore transient refresh error
     }
@@ -148,11 +165,36 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
     }
   },
 
-  setAudioLevel: (audioLevel) => set({ audioLevel }),
+  refreshFeedbackInfo: async () => {
+    try {
+      const feedbackInfo = await tauriBridge.getFeedbackStorageInfo();
+      set({ feedbackInfo });
+    } catch {
+      // Ignore transient error
+    }
+  },
+
+  clearFeedbackClips: async () => {
+    try {
+      const feedbackInfo = await tauriBridge.clearFeedbackClips();
+      set({ feedbackInfo });
+      get().showNotice(APP_STRINGS.settings.feedbackCleared);
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
+  setAudioLevel: (audioLevel) => {
+    if (document.hidden) return;
+    set({ audioLevel });
+  },
 
   setStatus: (status) => set({ status }),
 
-  setSettings: (settings) => set({ settings }),
+  setSettings: (settings) => {
+    syncAppearance(settings.theme, settings.palette);
+    set({ settings });
+  },
 
   pushRecognition: (ev) => {
     set((state) => {
@@ -167,14 +209,16 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
         },
       };
     });
-    if (ev.hits.length > 0) {
-      void get().refreshSnapshot();
-    }
+    // Authoritative snapshot is now pushed directly from Rust on hits (`tasbeeh://snapshot-updated`).
   },
 
   setEnrollProgress: (enrollProgress) => set({ enrollProgress }),
 
-  setSnapshot: (snapshot) => set({ snapshot }),
+  setSnapshot: (snapshot) => {
+    ++snapshotReqSeq;
+    set({ snapshot });
+  },
+
   setUpdateReady: (readyVersion) =>
     set(({ update }) => ({
       update: {
@@ -219,6 +263,35 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
     }
   },
 
+  exportSyncBundle: async () => {
+    try {
+      const saved = await tauriBridge.exportSyncBundle();
+      if (saved) get().showNotice(APP_STRINGS.settings.syncExported);
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
+  importSyncBundle: async () => {
+    try {
+      const merged = await tauriBridge.importSyncBundle();
+      if (merged !== null) {
+        get().showNotice(APP_STRINGS.settings.syncImported(merged));
+      }
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
+  savePngCard: async (bytes) => {
+    try {
+      const saved = await tauriBridge.savePngCard(bytes);
+      if (saved) get().showNotice(APP_STRINGS.stats.shareSaved);
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
   restoreDefaultWirds: async () => {
     try {
       const snapshot = await tauriBridge.restoreDefaultWirds();
@@ -229,7 +302,31 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
     }
   },
 
-  // On success the app closes, so only a failure comes back here.
+  startQueue: async (queueId) => {
+    try {
+      const session = await tauriBridge.startQueue(queueId);
+      if (session) get().showNotice(APP_STRINGS.wird.queueStarted(session.title));
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
+  skipQueueStep: async () => {
+    try {
+      await tauriBridge.skipQueueStep();
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
+  stopQueue: async () => {
+    try {
+      await tauriBridge.stopQueue();
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
   installUpdate: async () => {
     set({ isUpdating: true, errorMessage: null });
     try {
@@ -241,7 +338,7 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
   },
 
   setFocus: (focusDhikrId) => set({ focusDhikrId }),
-  showNotice: (text, undo) => set({ notice: { id: Date.now(), text, undo } }),
+  showNotice: (text, undo) => set({ notice: { id: ++noticeSeq, text, undo } }),
   dismissNotice: () => set({ notice: null }),
   dismissError: () => set({ errorMessage: null }),
 
@@ -257,23 +354,30 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
     }
   },
 
-  triggerCelebration: (celebration) => set({ celebration }),
-  dismissCelebration: () => set({ celebration: null }),
-
-  showReminder: (reminder) => set({ reminder }),
-  dismissReminder: () => set({ reminder: null }),
-
   togglePrimaryListening: async () => {
     const { status } = get();
     try {
-      let next: PipelineStatus;
-      if (!status.isListening) {
-        next = await tauriBridge.startListening();
-      } else if (status.isPaused) {
-        next = await tauriBridge.resumeListening();
-      } else {
-        next = await tauriBridge.pauseListening();
-      }
+      const next = status.isListening
+        ? await tauriBridge.stopListening()
+        : await tauriBridge.startListening();
+      set({ status: next, errorMessage: null, audioLevel: next.isListening ? get().audioLevel : 0 });
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
+  snoozeListening: async (minutes) => {
+    try {
+      const next = await tauriBridge.snoozeListening(minutes);
+      set({ status: next, audioLevel: 0, errorMessage: null });
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
+  cancelSnooze: async () => {
+    try {
+      const next = await tauriBridge.cancelSnooze();
       set({ status: next, errorMessage: null });
     } catch (err) {
       set({ errorMessage: String(err) });
@@ -308,6 +412,16 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
     set({ snapshot });
   },
 
+  renewWird: async (wird) => {
+    try {
+      const snapshot = await tauriBridge.renewWirdGoal(wird.goalId);
+      set({ snapshot });
+      get().showNotice(APP_STRINGS.wird.renewed(wird.dhikrName));
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
+  },
+
   deleteWird: async (wird) => {
     set({ snapshot: await tauriBridge.deleteWirdGoal(wird.goalId) });
     get().showNotice(APP_STRINGS.wird.removed(wird.dhikrName), async () => {
@@ -316,18 +430,32 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
   },
 
   saveSettings: async (next) => {
+    syncAppearance(next.theme, next.palette);
     const status = await tauriBridge.saveSettings(next);
     set({ settings: next, status });
   },
 
   updateHudSettings: async (hud) => {
+    const prev = get().settings?.hud;
     const updated = await tauriBridge.updateHudSettings(hud);
     set({ settings: updated });
+    if (!prev?.clickThrough && updated.hud.clickThrough) {
+      get().showNotice(APP_STRINGS.settings.lockedToast(updated.hud.lockShortcut));
+    }
   },
 
   toggleHud: async () => {
     const updated = await tauriBridge.toggleHud();
     set({ settings: updated });
+  },
+
+  unlockHud: async () => {
+    try {
+      const updated = await tauriBridge.unlockHudPosition();
+      set({ settings: updated });
+    } catch (err) {
+      set({ errorMessage: String(err) });
+    }
   },
 
   startVoiceEnrollment: async (mode = 'normal') => {
@@ -358,9 +486,10 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
       set((state) => ({
         snapshot: res.snapshot,
         reportedClipIds: [...state.reportedClipIds, clipId],
-        notice: { id: Date.now(), text: APP_STRINGS.today.corrected },
+        notice: { id: ++noticeSeq, text: APP_STRINGS.today.corrected },
         errorMessage: null,
       }));
+      void get().refreshFeedbackInfo();
     } catch (err) {
       set({ errorMessage: String(err) });
     }
@@ -373,9 +502,10 @@ export const useTasbeehStore = create<TasbeehState>((set, get) => ({
         snapshot: res.snapshot,
         reportedClipIds: [...state.reportedClipIds, clipId],
         focusDhikrId: dhikrId,
-        notice: { id: Date.now(), text: APP_STRINGS.today.corrected },
+        notice: { id: ++noticeSeq, text: APP_STRINGS.today.corrected },
         errorMessage: null,
       }));
+      void get().refreshFeedbackInfo();
     } catch (err) {
       set({ errorMessage: String(err) });
     }

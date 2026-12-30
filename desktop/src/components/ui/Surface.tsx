@@ -8,14 +8,14 @@ interface CardProps {
   hint?: string;
   action?: ReactNode;
   className?: string;
-  children: ReactNode;
+  children?: ReactNode;
 }
 
 export function Card({ title, hint, action, className, children }: CardProps) {
   return (
     <section className={cx('rounded-card border border-line bg-surface p-6', className)}>
       {title && (
-        <header className="mb-4 flex items-start justify-between gap-4">
+        <header className={cx('flex items-start justify-between gap-4', Boolean(children) && 'mb-4')}>
           <div>
             <h2 className="text-title font-bold text-ink">{title}</h2>
             {hint && <p className="max-w-prose text-body text-ink-2">{hint}</p>}
@@ -91,6 +91,17 @@ export function Badge({ tone = 'neutral', icon: Icon, children }: { tone?: Tone;
       {Icon && <Icon className="size-3.5" strokeWidth={2} aria-hidden />}
       {children}
     </span>
+  );
+}
+
+/** Subtle loading placeholder while views or reports fetch data. */
+export function Skeleton({ rows = 3 }: { rows?: number }) {
+  return (
+    <div role="status" className="space-y-3" aria-busy="true">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="h-14 animate-pulse rounded-card border border-line bg-surface" />
+      ))}
+    </div>
   );
 }
 

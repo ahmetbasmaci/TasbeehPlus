@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod matcher;
+pub mod queues;
 
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +60,8 @@ pub struct WirdProgress {
     pub daily_target: i64,
     pub target_days: i64,
     pub days_elapsed: i64,
+    #[serde(default)]
+    pub is_duration_finished: bool,
     pub progress_percent: f64,
     pub is_completed_today: bool,
     pub celebration_enabled: bool,
@@ -186,9 +189,13 @@ pub struct DashboardSnapshot {
     pub daily_history: Vec<DailyPoint>,
     /// Consecutive days with dhikr, ending today (or yesterday, while today is still empty).
     pub streak_days: i64,
+    #[serde(default)]
+    pub grace_days_used_this_week: i64,
     /// Phrases offered when adding to the wird.
     pub suggested_phrases: Vec<String>,
     pub has_voice_profile: bool,
+    #[serde(default)]
+    pub active_queue: Option<queues::ActiveQueueSession>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +214,12 @@ pub struct PipelineStatus {
     /// True while the audio watchdog is re-opening a disconnected microphone.
     #[serde(default)]
     pub is_reconnecting: bool,
+    /// Unix timestamp in milliseconds when timed snooze automatically resumes listening.
+    #[serde(default)]
+    pub snooze_until_epoch_ms: Option<i64>,
+    /// Non-empty when meeting/presentation quiet guard is actively suppressing pop-ups and sounds.
+    #[serde(default)]
+    pub meeting_quiet_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,6 +267,32 @@ pub struct AudioDeviceInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FeedbackStorageInfo {
+    pub clip_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncDailyEntry {
+    pub dhikr_key: String,
+    pub phrase: String,
+    pub date: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncBundle {
+    pub schema_version: u32,
+    pub app: String,
+    pub exported_at_utc: String,
+    pub entries: Vec<SyncDailyEntry>,
+    pub checksum: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HudSettings {
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -262,7 +301,7 @@ pub struct HudSettings {
     #[serde(default = "default_hud_position")]
     pub position: String, // "top-left" | "top-right" | "bottom-left" | "bottom-right" | "custom"
     #[serde(default = "default_hud_opacity")]
-    pub opacity: f32, // 0.25 ..= 1.0
+    pub opacity: f32, // 0.72 ..= 1.0
     #[serde(default = "default_hud_scale")]
     pub scale: String, // "sm" | "md" | "lg"
     #[serde(default = "default_hud_accent")]
@@ -281,6 +320,10 @@ pub struct HudSettings {
     pub lock_shortcut: String,
     #[serde(default = "default_mic_shortcut")]
     pub mic_shortcut: String,
+    #[serde(default)]
+    pub count_shortcut: String,
+    #[serde(default)]
+    pub monitor_name: Option<String>,
     #[serde(default)]
     pub custom_x: Option<f64>,
     #[serde(default)]
@@ -328,9 +371,17 @@ impl Default for HudSettings {
             toggle_shortcut: default_hud_shortcut(),
             lock_shortcut: default_hud_lock_shortcut(),
             mic_shortcut: default_mic_shortcut(),
+            count_shortcut: String::new(),
+            monitor_name: None,
             custom_x: None,
             custom_y: None,
         }
+    }
+}
+
+impl HudSettings {
+    pub fn clamp_opacity(&mut self) {
+        self.opacity = self.opacity.clamp(0.72, 1.0);
     }
 }
 
@@ -381,12 +432,26 @@ pub struct AppSettings {
     /// The welcome screen was finished or skipped.
     #[serde(default)]
     pub onboarded: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String, // "dark" | "light" | "system"
+    #[serde(default = "default_palette")]
+    pub palette: String, // "warm" | "emerald" | "slate"
+    #[serde(default = "default_true")]
+    pub meeting_mode_enabled: bool,
+    #[serde(default = "default_true")]
+    pub streak_grace_enabled: bool,
     #[serde(default)]
     pub hud: HudSettings,
 }
 
+fn default_theme() -> String {
+    "dark".to_string()
+}
+fn default_palette() -> String {
+    "warm".to_string()
+}
 fn default_engine_mode() -> String {
-    "pro_hybrid".to_string()
+    "fastconformer".to_string()
 }
 fn default_true() -> bool {
     true
@@ -419,6 +484,22 @@ impl AppSettings {
         let (start, end) = (u32::from(self.quiet_hours_start), u32::from(self.quiet_hours_end));
         self.quiet_hours_enabled
             && if start <= end { (start..end).contains(&hour) } else { hour >= start || hour < end }
+    }
+
+    pub fn sanitize(&mut self) {
+        self.hud.clamp_opacity();
+        self.speaker_threshold = self.speaker_threshold.clamp(0.25, 0.85);
+        self.vad_threshold = self.vad_threshold.clamp(0.15, 0.85);
+        self.vad_min_silence_ms = self.vad_min_silence_ms.clamp(120, 1000);
+        self.fuzzy_match_threshold = self.fuzzy_match_threshold.clamp(0.55, 0.95);
+        self.quiet_hours_start = self.quiet_hours_start.min(23);
+        self.quiet_hours_end = self.quiet_hours_end.min(23);
+        if !matches!(self.theme.as_str(), "dark" | "light" | "system") {
+            self.theme = default_theme();
+        }
+        if !matches!(self.palette.as_str(), "warm" | "emerald" | "slate") {
+            self.palette = default_palette();
+        }
     }
 }
 
@@ -454,6 +535,10 @@ impl Default for AppSettings {
             launch_on_startup: true,
             auto_update: true,
             onboarded: false,
+            theme: default_theme(),
+            palette: default_palette(),
+            meeting_mode_enabled: true,
+            streak_grace_enabled: true,
             hud: HudSettings::default(),
         }
     }

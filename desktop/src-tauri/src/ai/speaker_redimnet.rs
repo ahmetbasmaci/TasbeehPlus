@@ -22,14 +22,18 @@ impl ReDimNetSpeakerVerifier {
     pub fn load(paths: &AppPaths) -> Result<Self> {
         init_ort_runtime(paths)?;
 
-        let session = Session::builder()
+        let mut builder = Session::builder()
             .map_err(|e| anyhow!("ReDimNet session builder error: {e}"))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| anyhow!("ReDimNet opt level error: {e}"))?
             .with_intra_threads(2)
             .map_err(|e| anyhow!("ReDimNet threads error: {e}"))?
             .with_inter_threads(1)
-            .map_err(|e| anyhow!("ReDimNet inter threads error: {e}"))?
+            .map_err(|e| anyhow!("ReDimNet inter threads error: {e}"))?;
+        if let Ok(no_spin) = builder.clone().with_config_entry("session.intra_op.allow_spinning", "0") {
+            builder = no_spin;
+        }
+        let session = builder
             .commit_from_file(&paths.redimnet_model)
             .map_err(|e| {
                 anyhow!(

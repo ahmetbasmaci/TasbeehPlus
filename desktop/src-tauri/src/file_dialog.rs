@@ -7,7 +7,13 @@ const ALLOWED_GITHUB_PREFIX: &str = "https://github.com/ahmetbasmaci/TasbeehPlus
 pub fn pick_save_db_path(default_filename: &str) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        win_impl::pick_db(default_filename, true)
+        win_impl::pick_file(
+            default_filename,
+            true,
+            "TasbeehPlus Backup (*.db)\0*.db\0All Files (*.*)\0*.*\0\0",
+            "db",
+            "حفظ نسخة احتياطية",
+        )
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -19,10 +25,69 @@ pub fn pick_save_db_path(default_filename: &str) -> Option<PathBuf> {
 pub fn pick_open_db_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        win_impl::pick_db("", false)
+        win_impl::pick_file(
+            "",
+            false,
+            "TasbeehPlus Backup (*.db)\0*.db\0All Files (*.*)\0*.*\0\0",
+            "db",
+            "اختيار ملف النسخة الاحتياطية",
+        )
     }
     #[cfg(not(target_os = "windows"))]
     {
+        None
+    }
+}
+
+pub fn pick_save_json_path(default_filename: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        win_impl::pick_file(
+            default_filename,
+            true,
+            "TasbeehPlus Sync Bundle (*.json)\0*.json\0All Files (*.*)\0*.*\0\0",
+            "json",
+            "تصدير حزمة المزامنة",
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = default_filename;
+        None
+    }
+}
+
+pub fn pick_open_json_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        win_impl::pick_file(
+            "",
+            false,
+            "TasbeehPlus Sync Bundle (*.json)\0*.json\0All Files (*.*)\0*.*\0\0",
+            "json",
+            "استيراد حزمة المزامنة",
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+pub fn pick_save_png_path(default_filename: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        win_impl::pick_file(
+            default_filename,
+            true,
+            "PNG Image (*.png)\0*.png\0All Files (*.*)\0*.*\0\0",
+            "png",
+            "حفظ بطاقة الإنجاز",
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = default_filename;
         None
     }
 }
@@ -122,21 +187,21 @@ mod win_impl {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    pub fn pick_db(default_filename: &str, save: bool) -> Option<PathBuf> {
+    pub fn pick_file(
+        default_filename: &str,
+        save: bool,
+        filter_spec: &str,
+        default_ext: &str,
+        dialog_title: &str,
+    ) -> Option<PathBuf> {
         let mut buf = vec![0u16; MAX_PATH_BUF];
         let initial = default_filename.encode_utf16().collect::<Vec<u16>>();
         let copy_len = initial.len().min(MAX_PATH_BUF - 1);
         buf[..copy_len].copy_from_slice(&initial[..copy_len]);
 
-        let filter: Vec<u16> = "TasbeehPlus Backup (*.db)\0*.db\0All Files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
-        let def_ext = to_wide("db");
-        let title = to_wide(if save {
-            "حفظ نسخة احتياطية"
-        } else {
-            "اختيار ملف النسخة الاحتياطية"
-        });
+        let filter: Vec<u16> = filter_spec.encode_utf16().collect();
+        let def_ext = to_wide(default_ext);
+        let title = to_wide(dialog_title);
         let flags = if save {
             OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR
         } else {

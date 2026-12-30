@@ -24,12 +24,14 @@ interface ButtonLook {
   /** `lg` is for the download page only. */
   size?: Size;
   icon?: LucideIcon;
+  wrap?: boolean;
   children: ReactNode;
 }
 
-const buttonClass = (variant: Variant, size: Size, className?: string) =>
+const buttonClass = (variant: Variant, size: Size, wrap: boolean, className?: string) =>
   cx(
-    'inline-flex items-center justify-center gap-2 rounded-control font-semibold whitespace-nowrap transition duration-150 active:scale-98 disabled:pointer-events-none disabled:opacity-45',
+    'inline-flex max-w-full items-center justify-center gap-2 rounded-control font-semibold transition duration-150 active:scale-98 disabled:pointer-events-none disabled:opacity-45',
+    wrap ? 'py-2 text-start whitespace-normal' : 'whitespace-nowrap',
     SIZES[size],
     VARIANTS[variant],
     className,
@@ -41,6 +43,7 @@ export function Button({
   variant = 'secondary',
   size = 'md',
   icon: Icon,
+  wrap = false,
   className,
   children,
   ...rest
@@ -48,11 +51,11 @@ export function Button({
   return (
     <button
       type="button"
-      className={buttonClass(variant, size, className)}
+      className={buttonClass(variant, size, wrap, className)}
       {...rest}
     >
       {Icon && <Icon className="size-4 shrink-0" strokeWidth={2} aria-hidden />}
-      <span>{children}</span>
+      <span className={wrap ? 'min-w-0 leading-snug' : undefined}>{children}</span>
     </button>
   );
 }
@@ -62,12 +65,13 @@ export function ButtonLink({
   variant = 'secondary',
   size = 'md',
   icon: Icon,
+  wrap = false,
   className,
   children,
   ...rest
 }: ButtonLook & AnchorHTMLAttributes<HTMLAnchorElement>) {
   return (
-    <a className={buttonClass(variant, size, className)} {...rest}>
+    <a className={buttonClass(variant, size, wrap, className)} {...rest}>
       {Icon && <Icon className="size-4 shrink-0" strokeWidth={2} aria-hidden />}
       <span>{children}</span>
     </a>
@@ -97,7 +101,7 @@ export function IconButton({
       aria-label={label}
       className={cx(
         'inline-flex shrink-0 items-center justify-center rounded-control text-ink-2 transition duration-150 disabled:pointer-events-none disabled:opacity-45',
-        size === 'md' ? 'size-10' : 'size-6',
+        size === 'md' ? 'size-10' : 'size-7',
         tone === 'danger' ? 'hover:bg-danger-soft hover:text-danger' : 'hover:bg-raised hover:text-ink',
         className,
       )}

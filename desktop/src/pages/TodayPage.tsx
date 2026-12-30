@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { BookOpen, BookOpenCheck, Check, Plus, Undo2 } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { BookOpen, BookOpenCheck, Check, ListChecks, Plus, SkipForward, Sparkles, Undo2, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { isLive, ListenButton } from '../components/ListenControl';
 import { VirtueDialog } from '../components/VirtueDialog';
@@ -14,24 +14,73 @@ import {
   ProgressBar,
   ReorderList,
   SelectRow,
+  Skeleton,
 } from '../components/ui';
 import { APP_ROUTES, UI_LIMITS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
 import { byCloseness } from '../services/wirds';
 import { useTasbeehStore } from '../store/useTasbeehStore';
-import type { RecognitionEvent, WirdProgress } from '../types/models';
+import type { ActiveQueueSession, RecognitionEvent, WirdProgress } from '../types/models';
 
 const text = APP_STRINGS.today;
 
-function Stage({ wird, heard }: { wird: WirdProgress; heard: RecognitionEvent | undefined }) {
+/** Isolates high-frequency audioLevel re-renders strictly to the ring so the rest of TodayPage never re-renders. */
+function LiveBeadRing({ value, target, children }: { value: number; target: number; children: ReactNode }) {
   const level = useTasbeehStore((s) => s.audioLevel);
+  const live = useTasbeehStore((s) => isLive(s.status));
+  return (
+    <BeadRing value={value} target={target} level={level} live={live}>
+      {children}
+    </BeadRing>
+  );
+}
+
+function ActiveQueueCard({ session }: { session: ActiveQueueSession }) {
+  const { skipQueueStep, stopQueue, incrementManual } = useTasbeehStore.getState();
+  const step = session.steps[session.currentStep];
+  if (!step) return null;
+  return (
+    <Card
+      title={session.title}
+      hint={text.queueStepOf(session.currentStep + 1, session.steps.length)}
+      action={
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="quiet" icon={SkipForward} onClick={() => void skipQueueStep()}>
+            {APP_STRINGS.actions.skipStep}
+          </Button>
+          <Button size="sm" variant="quiet" icon={X} onClick={() => void stopQueue()}>
+            {APP_STRINGS.actions.stopQueue}
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <p className="font-dhikr text-dhikr-lg font-bold leading-relaxed text-ink">{step.phrase}</p>
+          <div className="flex items-center gap-3">
+            <Badge tone="accent" icon={ListChecks}>
+              {text.countOfTarget(step.count, step.target)}
+            </Badge>
+            <Button size="sm" icon={Plus} onClick={() => void incrementManual(step.dhikrId)}>
+              {text.addOne}
+            </Button>
+          </div>
+        </div>
+        <ProgressBar value={step.count} target={step.target} label={step.phrase} />
+        {step.source && <p className="text-caption text-ink-2">{step.source}</p>}
+      </div>
+    </Card>
+  );
+}
+
+function Stage({ wird, heard }: { wird: WirdProgress; heard: RecognitionEvent | undefined }) {
   const live = useTasbeehStore((s) => isLive(s.status));
   const { incrementManual, undoLast } = useTasbeehStore.getState();
   const [showVirtue, setShowVirtue] = useState(false);
   return (
-    <section className="flex flex-col items-center gap-5 lg:col-span-3" aria-label={wird.dhikrName}>
+    <section className="flex flex-col items-center gap-5 md:col-span-3" aria-label={wird.dhikrName}>
       <div className="flex flex-col items-center gap-2">
-        <h1 className="text-center font-dhikr text-dhikr-lg font-bold text-balance text-ink">{wird.dhikrName}</h1>
+        <h1 className="text-center font-dhikr text-dhikr-lg font-bold leading-relaxed text-balance text-ink">{wird.dhikrName}</h1>
         {wird.virtue && (
           <div className="flex flex-col items-center gap-1">
             <p className="max-w-lg text-center text-body text-ink-2">{wird.virtue.summary}</p>
@@ -41,12 +90,12 @@ function Stage({ wird, heard }: { wird: WirdProgress; heard: RecognitionEvent | 
           </div>
         )}
       </div>
-      <BeadRing value={wird.todayCount} target={wird.dailyTarget} level={level} live={live}>
+      <LiveBeadRing value={wird.todayCount} target={wird.dailyTarget}>
         <p
           key={wird.todayCount}
           className={cx(
             'animate-tick font-bold tabular-nums',
-            wird.todayCount > 9999 ? 'text-dhikr-lg' : 'text-count',
+            wird.todayCount > UI_LIMITS.COMPACT_COUNT_MAX ? 'text-dhikr-lg' : 'text-count',
             wird.isCompletedToday ? 'text-done' : 'text-ink',
           )}
         >
@@ -56,7 +105,7 @@ function Stage({ wird, heard }: { wird: WirdProgress; heard: RecognitionEvent | 
           {wird.isCompletedToday && <Check className="size-5 text-done" aria-hidden />}
           {wird.isCompletedToday ? text.done : text.ofTarget(wird.dailyTarget)}
         </p>
-      </BeadRing>
+      </LiveBeadRing>
       <div className="flex flex-wrap items-center justify-center gap-2">
         {!live && <ListenButton />}
         <Button icon={Plus} onClick={() => void incrementManual(wird.dhikrId)}>
@@ -78,7 +127,7 @@ function WirdList({ wirds, focusId }: { wirds: WirdProgress[]; focusId: number }
   const setFocus = useTasbeehStore((s) => s.setFocus);
   return (
     <Card
-      className="lg:col-span-2"
+      className="md:col-span-2"
       title={text.listTitle}
       action={<Badge>{text.completedOf(wirds.filter((w) => w.isCompletedToday).length, wirds.length)}</Badge>}
     >
@@ -99,10 +148,11 @@ function SelectableWird({ wird, selected, onSelect }: { wird: WirdProgress; sele
   return (
     <SelectRow selected={selected} onSelect={onSelect}>
       <div className="flex items-baseline justify-between gap-3">
-        <span className="line-clamp-2 font-dhikr text-dhikr font-bold text-ink">{wird.dhikrName}</span>
+        <span className="line-clamp-2 py-0.5 font-dhikr text-dhikr font-bold leading-relaxed text-ink">{wird.dhikrName}</span>
         <span className="flex shrink-0 items-center gap-1 text-body text-ink-2 tabular-nums">
           {wird.isCompletedToday && <Check className="size-4 text-done" aria-label={text.done} />}
-          <strong className="text-title text-ink">{wird.todayCount}</strong> / {wird.dailyTarget}
+          <strong className="text-title text-ink">{wird.todayCount}</strong>
+          <span>{text.ofTarget(wird.dailyTarget)}</span>
         </span>
       </div>
       <ProgressBar value={wird.todayCount} target={wird.dailyTarget} label={wird.dhikrName} />
@@ -123,7 +173,6 @@ function HitBadges({ event }: { event: RecognitionEvent }) {
   ));
 }
 
-/** The last thing heard, in one line, with the action that fits it. */
 function LastHeard({ event }: { event: RecognitionEvent | undefined }) {
   const { createWird, showNotice } = useTasbeehStore.getState();
   if (!event) return <p className="min-h-11 text-center text-body text-ink-2">{text.speakPrompt}</p>;
@@ -175,7 +224,7 @@ function HistoryRow({ event, wirds }: { event: RecognitionEvent; wirds: WirdProg
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-body text-ink-2">{text.missedPick}</span>
           {wirds.map((w) => (
-            <Button key={w.dhikrId} size="sm" onClick={() => void reportMissedDhikr(clipId, w.dhikrId)}>
+            <Button key={w.dhikrId} size="sm" wrap onClick={() => void reportMissedDhikr(clipId, w.dhikrId)}>
               {w.dhikrName}
             </Button>
           ))}
@@ -190,8 +239,10 @@ export function TodayPage() {
   const snapshot = useTasbeehStore((s) => s.snapshot);
   const focusDhikrId = useTasbeehStore((s) => s.focusDhikrId);
   const feed = useTasbeehStore((s) => s.liveFeed);
-  if (!snapshot) return null;
+  const startQueue = useTasbeehStore((s) => s.startQueue);
+  if (!snapshot) return <Skeleton rows={4} />;
 
+  const isFriday = new Date().getDay() === 5;
   const wirds = [...snapshot.wirds].sort(byCloseness);
   const focus = wirds.find((w) => w.dhikrId === focusDhikrId) ?? wirds[0];
   if (!focus) {
@@ -211,7 +262,19 @@ export function TodayPage() {
   }
   return (
     <>
-      <div className="grid items-start gap-8 lg:grid-cols-5">
+      {snapshot.activeQueue && <ActiveQueueCard session={snapshot.activeQueue} />}
+      {isFriday && !snapshot.activeQueue && (
+        <Card
+          title={text.fridayBannerTitle}
+          hint={text.fridayBannerHint}
+          action={
+            <Button size="sm" icon={Sparkles} onClick={() => void startQueue('friday_wird')}>
+              {text.fridayBannerAction}
+            </Button>
+          }
+        />
+      )}
+      <div className="grid items-start gap-8 md:grid-cols-5">
         <Stage wird={focus} heard={feed[0]} />
         <WirdList wirds={wirds} focusId={focus.dhikrId} />
       </div>

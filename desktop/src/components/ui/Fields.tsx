@@ -1,4 +1,4 @@
-import { useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
+import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type SelectHTMLAttributes } from 'react';
 import { cx } from './cx';
 
 const CONTROL =
@@ -26,7 +26,7 @@ export function TextField({
         id={id}
         aria-invalid={Boolean(error)}
         aria-describedby={error ? `${id}-error` : undefined}
-        className={cx(CONTROL, dhikr && 'font-dhikr text-dhikr', rest.type === 'number' && 'tabular-nums')}
+        className={cx(CONTROL, dhikr && 'font-dhikr text-dhikr leading-relaxed', rest.type === 'number' && 'tabular-nums')}
         {...rest}
       />
       {error && (
@@ -58,16 +58,27 @@ export function SelectField({
   );
 }
 
-export function Switch({ label, checked, onChange }: { label: string; checked: boolean; onChange: (next: boolean) => void }) {
+export function Switch({
+  label,
+  checked,
+  disabled = false,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+}) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      onClick={() => onChange(!checked)}
+      disabled={disabled}
+      onClick={() => !disabled && onChange(!checked)}
       className={cx(
-        'flex h-7 w-12 shrink-0 items-center rounded-pill border px-1 transition-colors duration-150',
+        'flex h-7 w-12 shrink-0 items-center rounded-pill border px-1 transition-colors duration-150 disabled:pointer-events-none disabled:opacity-45',
         checked ? 'justify-end border-accent-fill bg-accent-fill' : 'justify-start border-field-line bg-sunken',
       )}
     >
@@ -84,23 +95,47 @@ interface SegmentedProps<T extends string | number> {
 }
 
 export function Segmented<T extends string | number>({ label, value, options, onChange }: SegmentedProps<T>) {
+  const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const activeIdx = options.findIndex((o) => o.value === value);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let next = idx;
+    if (e.key === 'ArrowLeft') next = (idx + 1) % options.length;
+    else if (e.key === 'ArrowRight') next = (idx - 1 + options.length) % options.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = options.length - 1;
+    else return;
+    e.preventDefault();
+    onChange(options[next].value);
+    refs.current[next]?.focus();
+  };
+
   return (
     <div role="radiogroup" aria-label={label} className="inline-flex flex-wrap gap-1 rounded-control border border-line bg-sunken p-1">
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          role="radio"
-          aria-checked={option.value === value}
-          onClick={() => onChange(option.value)}
-          className={cx(
-            'min-h-9 rounded-control px-4 text-body font-semibold tabular-nums transition-colors duration-150',
-            option.value === value ? 'bg-accent-soft text-accent' : 'text-ink-2 hover:text-ink',
-          )}
-        >
-          {option.label}
-        </button>
-      ))}
+      {options.map((option, idx) => {
+        const checked = option.value === value;
+        const tabIndex = checked || (activeIdx < 0 && idx === 0) ? 0 : -1;
+        return (
+          <button
+            key={option.value}
+            ref={(el) => {
+              refs.current[idx] = el;
+            }}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            tabIndex={tabIndex}
+            onClick={() => onChange(option.value)}
+            onKeyDown={(e) => onKeyDown(e, idx)}
+            className={cx(
+              'min-h-9 rounded-control px-4 text-body font-semibold tabular-nums transition-colors duration-150',
+              checked ? 'bg-accent-soft text-accent' : 'text-ink-2 hover:text-ink',
+            )}
+          >
+            {option.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -115,26 +150,54 @@ interface SliderProps {
   onChange: (next: number) => void;
 }
 
-/** Follows the pointer, saves once it is released. */
+/** Controlled slider that keeps keyboard focus and saves reliably even if pointer releases outside. */
 export function Slider({ label, value, min, max, step, format, onChange }: SliderProps) {
+  const [draft, setDraft] = useState(value);
+  const draggingRef = useRef(false);
+  const draftRef = useRef(value);
+
+  useEffect(() => {
+    if (!draggingRef.current) {
+      setDraft(value);
+      draftRef.current = value;
+    }
+  }, [value]);
+
+  useEffect(() => {
+    const finishDrag = () => {
+      if (!draggingRef.current) return;
+      draggingRef.current = false;
+      onChange(draftRef.current);
+    };
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    return () => {
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+    };
+  }, [onChange]);
+
   return (
     <label className="flex w-64 items-center gap-3">
       <input
-        key={value}
         type="range"
         aria-label={label}
-        defaultValue={value}
+        value={draft}
         min={min}
         max={max}
         step={step}
-        onInput={(e) => {
-          e.currentTarget.nextElementSibling!.textContent = format(Number(e.currentTarget.value));
+        onPointerDown={() => {
+          draggingRef.current = true;
         }}
-        onPointerUp={(e) => onChange(Number(e.currentTarget.value))}
-        onKeyUp={(e) => onChange(Number(e.currentTarget.value))}
+        onChange={(e) => {
+          const next = Number(e.currentTarget.value);
+          setDraft(next);
+          draftRef.current = next;
+          if (!draggingRef.current) onChange(next);
+        }}
         className="h-7 min-w-0 flex-1 accent-accent-fill"
       />
-      <span className="w-14 text-body tabular-nums text-ink-2">{format(value)}</span>
+      <span className="w-16 text-body tabular-nums text-ink-2">{format(draft)}</span>
     </label>
   );
 }

@@ -6,9 +6,10 @@ import { BeadBurst, Button, CountdownLine, cx, IconButton, ProgressBar } from '.
 
 const FRAME = 'relative flex w-full max-w-md flex-col overflow-hidden rounded-card border bg-surface p-5 shadow-float';
 
-/** Shown inside the app and in the desktop pop-up window. */
+/** Shown in the desktop pop-up window; adapts font size for long phrases like full Tahlil. */
 export function CelebrationCard({ payload, onClose, fill = false }: { payload: CelebrationPayload; onClose: () => void; fill?: boolean }) {
   const text = APP_STRINGS.celebration;
+  const isLong = payload.dhikrName.length > 42;
   return (
     <div role="alertdialog" aria-label={text.one} className={cx(FRAME, 'items-center justify-between gap-3 border-done text-center', fill && 'h-full')}>
       <BeadBurst />
@@ -17,7 +18,9 @@ export function CelebrationCard({ payload, onClose, fill = false }: { payload: C
         {payload.allWirdsCompleted ? text.all : text.one}
       </p>
       <div>
-        <p className="font-dhikr text-dhikr-lg font-bold text-ink">{payload.dhikrName}</p>
+        <p className={cx('font-dhikr font-bold leading-relaxed text-ink', isLong ? 'text-dhikr' : 'text-dhikr-lg')}>
+          {payload.dhikrName}
+        </p>
         <p className="text-body text-ink-2 tabular-nums">
           {payload.dailyTarget} · {text.wish}
         </p>
@@ -33,6 +36,7 @@ export function CelebrationCard({ payload, onClose, fill = false }: { payload: C
 }
 
 export function ReminderCard({ payload, onClose, fill = false }: { payload: ReminderPayload; onClose: () => void; fill?: boolean }) {
+  const isLong = payload.phrase.length > 42;
   return (
     <div role="status" className={cx(FRAME, 'justify-between gap-3 border-line', fill && 'h-full')}>
       <div className="flex items-center justify-between">
@@ -42,7 +46,9 @@ export function ReminderCard({ payload, onClose, fill = false }: { payload: Remi
         </p>
         <IconButton icon={X} label={APP_STRINGS.actions.close} onClick={onClose} />
       </div>
-      <p className="line-clamp-2 font-dhikr text-dhikr-lg font-bold text-ink">{payload.phrase}</p>
+      <p className={cx('font-dhikr font-bold leading-relaxed text-ink', isLong ? 'text-dhikr' : 'text-dhikr-lg')}>
+        {payload.phrase}
+      </p>
       <p className="text-body text-ink-2">{payload.subtitle}</p>
       {payload.dailyTarget !== null && payload.dailyTarget > 0 && (
         <ProgressBar value={payload.todayCount ?? 0} target={payload.dailyTarget} label={payload.dhikrName} />

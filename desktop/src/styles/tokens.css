@@ -1,9 +1,86 @@
 /* Design values. Every colour, size, radius and shadow of the app lives here; see DESIGN.md.
-   Format matters: scripts/check-design.mjs reads the two blocks and measures their contrast. */
+   Format matters: scripts/check-design.mjs reads the theme blocks and measures their contrast. */
 
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
+  --canvas: #161412;
+  --surface: #1f1c18;
+  --raised: #2d2924;
+  --sunken: #191714;
+  --line: #3b352e;
+  --field-line: #8f867b;
+  --ink: #f4efe8;
+  --ink-2: #cfc5b8;
+  --ink-3: #b3a89a;
+  --accent: #e8bc6e;
+  --accent-fill: #d4a14d;
+  --accent-fill-hover: #e8bc6e;
+  --on-accent: #191510;
+  --accent-soft: #3a3020;
+  --progress-start: #d48c45;
+  --progress-middle: #e6b34a;
+  --progress-near: #a9c653;
+  --done: #5ed996;
+  --done-fill: #32c07a;
+  --done-soft: #173426;
+  --danger: #f28d8a;
+  --danger-soft: #422221;
+  --bead: #3a342d;
+  --focus: #e8bc6e;
+  --scrim: #0c0a08cc;
+  --float: 0 20px 52px -14px #000000c2;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --canvas: #f2ede4;
+  --surface: #fcfaf6;
+  --raised: #e6dfd2;
+  --sunken: #f5f1e9;
+  --line: #d4cab9;
+  --field-line: #7a7062;
+  --ink: #221d17;
+  --ink-2: #4f463b;
+  --ink-3: #63584b;
+  --accent: #7a500d;
+  --accent-fill: #8c5c10;
+  --accent-fill-hover: #6e470a;
+  --on-accent: #fcfaf6;
+  --accent-soft: #eee2ca;
+  --progress-start: #a65e14;
+  --progress-middle: #946804;
+  --progress-near: #51760e;
+  --done: #0a683f;
+  --done-fill: #0d824e;
+  --done-soft: #d5f0e2;
+  --danger: #a82424;
+  --danger-soft: #fbe3e3;
+  --bead: #dbd2c2;
+  --focus: #7a500d;
+  --scrim: #221d1780;
+  --float: 0 18px 48px -16px #221d174d;
+}
+
+/* Optional subtle accent palettes layered over either theme. */
+[data-theme='dark'][data-palette='emerald'] {
+  --accent: #6ee0aa;
+  --accent-fill: #39c082;
+  --accent-fill-hover: #6ee0aa;
+  --on-accent: #0f1b15;
+  --accent-soft: #1a3528;
+  --focus: #6ee0aa;
+}
+[data-theme='light'][data-palette='emerald'] {
+  --accent: #0b6940;
+  --accent-fill: #0d824e;
+  --accent-fill-hover: #095d38;
+  --on-accent: #fcfaf6;
+  --accent-soft: #d6efe3;
+  --focus: #0b6940;
+}
+
+[data-theme='dark'][data-palette='slate'] {
   --canvas: #131517;
   --surface: #1c1f22;
   --raised: #2a2e32;
@@ -18,22 +95,10 @@
   --accent-fill-hover: #f1f3f4;
   --on-accent: #16181a;
   --accent-soft: #353a3f;
-  --progress-start: #f0554b;
-  --progress-middle: #fb8c3c;
-  --progress-near: #fbbf3c;
-  --done: #5fdd9d;
-  --done-fill: #35c983;
-  --done-soft: #17382a;
-  --danger: #f9a8d4;
-  --danger-soft: #41202f;
   --bead: #363b40;
   --focus: #f1f3f4;
-  --scrim: #0b0c0dc7;
-  --float: 0 18px 48px -12px #000000b3;
 }
-
-[data-theme='light'] {
-  color-scheme: light;
+[data-theme='light'][data-palette='slate'] {
   --canvas: #eceef0;
   --surface: #ffffff;
   --raised: #e4e7ea;
@@ -48,29 +113,19 @@
   --accent-fill-hover: #2b3036;
   --on-accent: #ffffff;
   --accent-soft: #d9dde1;
-  --progress-start: #cf2f27;
-  --progress-middle: #c65a0c;
-  --progress-near: #ae7200;
-  --done: #0b6b41;
-  --done-fill: #0b8a52;
-  --done-soft: #d5f3e3;
-  --danger: #9d174d;
-  --danger-soft: #fce3ee;
   --bead: #dfe3e6;
   --focus: #1b1e21;
-  --scrim: #1b1e2180;
-  --float: 0 18px 48px -16px #1b1e2152;
 }
 
 /* Floating counter: its own see-through surfaces, always dark because any wallpaper can be behind it. */
 [data-hud-tint='emerald'] {
-  --hud: #1c1f22;
+  --hud: #181713;
 }
 [data-hud-tint='gold'] {
-  --hud: #17130b;
+  --hud: #1e160c;
 }
 [data-hud-tint='obsidian'] {
-  --hud: #07090b;
+  --hud: #0a0908;
 }
 
 :root {

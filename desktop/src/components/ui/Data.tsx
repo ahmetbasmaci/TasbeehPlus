@@ -26,11 +26,14 @@ interface BarChartProps {
   data: readonly { key: string; label: string; count: number }[];
 }
 
+const tipPosition = (i: number, total: number) =>
+  i === 0 ? 'start-0' : i === total - 1 ? 'end-0' : '';
+
 /** One series over time, oldest on the right. Only the highest bar is labelled; the rest answer on hover. */
 export function BarChart({ label, data }: BarChartProps) {
   const max = Math.max(1, ...data.map((d) => d.count));
   const peak = data.findIndex((d) => d.count === max);
-  const stride = data.length > 20 ? 4 : data.length > 12 ? 2 : 1;
+  const stride = data.length > 20 ? 4 : data.length > 11 ? 2 : 1;
   return (
     <div role="img" aria-label={label} className="flex h-56 gap-0.5">
       {data.map((d, i) => (
@@ -50,7 +53,7 @@ export function BarChart({ label, data }: BarChartProps) {
           <span className="h-6 pt-1 text-caption whitespace-nowrap tabular-nums text-ink-2">
             {i % stride === 0 ? d.label : ''}
           </span>
-          <span className={TIP}>
+          <span className={cx(TIP, tipPosition(i, data.length))}>
             {d.label} · <strong>{d.count}</strong>
           </span>
         </div>
@@ -62,21 +65,26 @@ export function BarChart({ label, data }: BarChartProps) {
 const TIP =
   'pointer-events-none absolute top-0 z-10 hidden rounded-control border border-line bg-surface px-2.5 py-1 text-caption whitespace-nowrap tabular-nums text-ink shadow-float group-hover:block';
 
-/** The running total over time, oldest on the right. The last value is labelled; the rest answer on hover. */
+/** The running total over time, oldest on the right. Handles single-point ranges cleanly. */
 export function GrowthChart({ label, data }: BarChartProps) {
   let sum = 0;
   const points = data.map((d) => ({ ...d, total: (sum += d.count) }));
-  const x = (i: number) => 100 - ((i + 0.5) / points.length) * 100;
+  const x = (i: number) => (points.length === 1 ? 50 : 100 - ((i + 0.5) / points.length) * 100);
   const y = (total: number) => 100 - (total / Math.max(1, sum)) * 100;
-  const line = points.map((p, i) => `${x(i)},${y(p.total)}`).join(' ');
-  const stride = data.length > 20 ? 4 : data.length > 12 ? 2 : 1;
+  const line =
+    points.length === 1
+      ? `10,${y(points[0].total)} 90,${y(points[0].total)}`
+      : points.map((p, i) => `${x(i)},${y(p.total)}`).join(' ');
+  const poly = points.length === 1 ? `10,100 ${line} 90,100` : `${x(0)},100 ${line} ${x(points.length - 1)},100`;
+  const stride = data.length > 20 ? 4 : data.length > 11 ? 2 : 1;
   return (
     <div role="img" aria-label={label}>
       <p className="h-8 text-end text-body font-semibold tabular-nums text-ink">{sum.toLocaleString('en-US')}</p>
       <div className="relative h-48">
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-x-0 top-0 h-42 w-full overflow-visible" aria-hidden>
-          <polygon points={`${x(0)},100 ${line} ${x(points.length - 1)},100`} className="fill-accent-soft" />
+          <polygon points={poly} className="fill-accent-soft" />
           <polyline points={line} fill="none" strokeWidth={2} vectorEffect="non-scaling-stroke" strokeLinejoin="round" className="stroke-accent-fill" />
+          {points.length === 1 && <circle cx={50} cy={y(points[0].total)} r={2.5} className="fill-accent-fill" />}
         </svg>
         <div className="absolute inset-0 flex">
           {points.map((p, i) => (
@@ -85,7 +93,7 @@ export function GrowthChart({ label, data }: BarChartProps) {
                 <span className="hidden h-full w-px bg-field-line group-hover:block" />
               </div>
               <span className="h-6 pt-1 text-caption whitespace-nowrap tabular-nums text-ink-2">{i % stride === 0 ? p.label : ''}</span>
-              <span className={TIP}>
+              <span className={cx(TIP, tipPosition(i, points.length))}>
                 {p.label} · <strong>{p.total.toLocaleString('en-US')}</strong>
               </span>
             </div>
@@ -149,7 +157,7 @@ interface ReorderListProps {
   returnsToTop?: boolean;
 }
 
-/** Rows that glide to their new place when the order changes, instead of jumping. */
+/** Rows that glide to their new place when the order changes, recalculating height on resize. */
 export function ReorderList({ rows, visibleRows, returnsToTop = false }: ReorderListProps) {
   const list = useRef<HTMLUListElement>(null);
   const tops = useRef(new Map<string, number>());
@@ -175,18 +183,30 @@ export function ReorderList({ rows, visibleRows, returnsToTop = false }: Reorder
   useLayoutEffect(() => {
     const el = list.current;
     if (!el) return;
-    const first = el.children[0];
-    const last = scrolls ? el.children[visibleRows - 1] : undefined;
-    el.style.maxHeight =
-      first instanceof HTMLElement && last instanceof HTMLElement
-        ? `${last.offsetTop + last.offsetHeight - first.offsetTop}px`
-        : '';
+    const measure = () => {
+      const first = el.children[0];
+      const last = scrolls ? el.children[visibleRows - 1] : undefined;
+      el.style.maxHeight =
+        first instanceof HTMLElement && last instanceof HTMLElement
+          ? `${last.offsetTop + last.offsetHeight - first.offsetTop + 4}px`
+          : '';
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [order, scrolls, visibleRows]);
+
+  const handleLeave = () => {
+    if (!returnsToTop || !scrolls || !list.current) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    list.current.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+  };
 
   return (
     <ul
       ref={list}
-      onPointerLeave={() => returnsToTop && scrolls && list.current?.scrollTo({ top: 0, behavior: 'smooth' })}
+      onPointerLeave={handleLeave}
       className={cx('space-y-2', scrolls && 'overflow-y-auto overscroll-contain pe-2')}
     >
       {rows.map((r) => (
@@ -200,27 +220,29 @@ export function ReorderList({ rows, visibleRows, returnsToTop = false }: Reorder
 
 export function DataTable({ columns, rows }: { columns: readonly string[]; rows: readonly { key: string | number; cells: readonly ReactNode[] }[] }) {
   return (
-    <table className="w-full text-start text-body">
-      <thead>
-        <tr>
-          {columns.map((c) => (
-            <th key={c} scope="col" className="pb-2 pe-4 text-start font-semibold text-ink-2">
-              {c}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => (
-          <tr key={row.key} className="border-t border-line">
-            {row.cells.map((cell, i) => (
-              <td key={i} className="py-2.5 pe-4 tabular-nums text-ink">
-                {cell}
-              </td>
+    <div className="overflow-x-auto">
+      <table className="w-full text-start text-body">
+        <thead>
+          <tr>
+            {columns.map((c) => (
+              <th key={c} scope="col" className="pb-2 pe-4 text-start font-semibold text-ink-2">
+                {c}
+              </th>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.key} className="border-t border-line">
+              {row.cells.map((cell, i) => (
+                <td key={i} className="py-2.5 pe-4 tabular-nums text-ink">
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

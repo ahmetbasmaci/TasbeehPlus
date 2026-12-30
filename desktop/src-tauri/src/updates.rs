@@ -11,7 +11,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-use crate::config::is_installed_copy;
+use crate::config::{is_installed_copy, is_msix_package};
 use crate::storage::db::Database;
 
 const FIRST_CHECK: Duration = Duration::from_secs(20);
@@ -75,6 +75,8 @@ pub struct UpdateState {
     pub ready_version: Option<String>,
     pub progress_percent: Option<u8>,
     pub error_message: Option<String>,
+    /// True when installed from Microsoft Store (MSIX); updates are managed by the Store.
+    pub managed_by_store: bool,
 }
 
 impl Updates {
@@ -101,12 +103,13 @@ impl Updates {
             ready_version,
             progress_percent: progress.progress_percent,
             error_message: progress.error_message,
+            managed_by_store: is_msix_package(),
         }
     }
 
     /// Triggers an immediate manual update check from Settings without blocking the UI thread.
     pub fn check_now(self: &Arc<Self>, app: AppHandle) -> UpdateState {
-        if self.ready.lock().is_some() {
+        if is_msix_package() || self.ready.lock().is_some() {
             return self.state(&app);
         }
         if !is_installed_copy() {
@@ -335,5 +338,10 @@ mod tests {
         };
         assert!(read("{}"));
         assert!(!read(r#"{"autoUpdate":false}"#));
+    }
+
+    #[test]
+    fn unpacked_test_process_is_not_detected_as_msix() {
+        assert!(!is_msix_package());
     }
 }

@@ -1,4 +1,4 @@
-import { BarChart3, BookOpenCheck, Download, Fingerprint, PictureInPicture2, Settings, Sun } from 'lucide-react';
+import { BarChart3, BookOpenCheck, Download, Fingerprint, LockOpen, PictureInPicture2, Settings, Sun } from 'lucide-react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { APP_ROUTES, UI_LIMITS } from '../constants/config';
 import { APP_STRINGS } from '../constants/strings';
@@ -6,7 +6,6 @@ import { useTasbeehStore } from '../store/useTasbeehStore';
 import { ListenControl } from './ListenControl';
 import { Alert, Button, cx, Notice, ProgressBar, Toast } from './ui';
 import { Welcome } from './Welcome';
-import { CelebrationCard, ReminderCard } from './WirdCards';
 
 const NAV_ITEMS = [
   { to: APP_ROUTES.TODAY, label: APP_STRINGS.nav.today, icon: Sun },
@@ -51,11 +50,13 @@ function UpdateNotice() {
 
 function Sidebar() {
   const counterOn = useTasbeehStore((s) => s.settings?.hud.enabled ?? false);
+  const counterLocked = useTasbeehStore((s) => s.settings?.hud.clickThrough ?? false);
   const version = useTasbeehStore((s) => s.update?.currentVersion);
-  const toggleHud = useTasbeehStore((s) => s.toggleHud);
+  const { toggleHud, unlockHud } = useTasbeehStore.getState();
+
   return (
-    <aside className="flex w-60 shrink-0 flex-col gap-3 border-e border-line bg-surface p-4">
-      <p className="px-3 py-2 font-dhikr text-dhikr font-bold text-ink">{APP_STRINGS.appTitle}</p>
+    <aside className="flex w-56 shrink-0 flex-col gap-2.5 overflow-y-auto border-e border-line bg-surface p-3.5 lg:w-60 lg:p-4">
+      <p className="px-3 py-1.5 font-dhikr text-dhikr font-bold text-ink">{APP_STRINGS.appTitle}</p>
       <nav className="flex-1 space-y-1">
         {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
           <NavLink
@@ -64,17 +65,22 @@ function Sidebar() {
             end={to === APP_ROUTES.TODAY}
             className={({ isActive }) =>
               cx(
-                'flex min-h-11 items-center gap-3 rounded-control px-3 text-body font-semibold transition-colors duration-150',
+                'flex min-h-10 items-center gap-3 rounded-control px-3 text-body font-semibold transition-colors duration-150',
                 isActive ? 'bg-accent-soft text-accent' : 'text-ink-2 hover:bg-raised hover:text-ink',
               )
             }
           >
-            <Icon className="size-5" strokeWidth={1.8} aria-hidden />
+            <Icon className="size-5 shrink-0" strokeWidth={1.8} aria-hidden />
             {label}
           </NavLink>
         ))}
       </nav>
       <UpdateNotice />
+      {counterOn && counterLocked && (
+        <Button variant="secondary" size="sm" icon={LockOpen} onClick={() => void unlockHud()}>
+          {APP_STRINGS.actions.unlockCounter}
+        </Button>
+      )}
       <Button variant="quiet" size="sm" icon={PictureInPicture2} aria-pressed={counterOn} onClick={() => void toggleHud()}>
         {counterOn ? APP_STRINGS.actions.hideCounter : APP_STRINGS.actions.showCounter}
       </Button>
@@ -86,17 +92,15 @@ function Sidebar() {
 
 export function AppShell() {
   const errorMessage = useTasbeehStore((s) => s.errorMessage);
-  const celebration = useTasbeehStore((s) => s.celebration);
-  const reminder = useTasbeehStore((s) => s.reminder);
   const notice = useTasbeehStore((s) => s.notice);
-  const { dismissCelebration, dismissReminder, dismissNotice, dismissError } = useTasbeehStore.getState();
+  const { dismissNotice, dismissError } = useTasbeehStore.getState();
 
   return (
     <div className="flex h-full">
       <Sidebar />
       <main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
         {errorMessage && (
-          <div className="px-8 pt-4">
+          <div className="px-6 pt-4 lg:px-8">
             <Alert
               action={
                 <Button size="sm" variant="danger" onClick={dismissError}>
@@ -108,22 +112,12 @@ export function AppShell() {
             </Alert>
           </div>
         )}
-        <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-8">
+        <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-6 lg:p-8">
           <Outlet />
         </div>
       </main>
 
       <Welcome />
-      {celebration && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-6">
-          <CelebrationCard payload={celebration} onClose={dismissCelebration} />
-        </div>
-      )}
-      {reminder && (
-        <div className="fixed bottom-6 end-6 z-40 flex w-96 animate-rise">
-          <ReminderCard payload={reminder} onClose={dismissReminder} />
-        </div>
-      )}
       {notice && (
         <Toast
           id={notice.id}

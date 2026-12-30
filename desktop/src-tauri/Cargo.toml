@@ -1,6 +1,6 @@
 [package]
 name = "tasbeehplus-desktop"
-version = "2.4.0"
+version = "3.0.0"
 description = "TasbeehPlus - Ultra-Fast Local GPU-Accelerated Arabic Tasbeeh Companion"
 authors = ["TasbeehPlus"]
 edition = "2021"

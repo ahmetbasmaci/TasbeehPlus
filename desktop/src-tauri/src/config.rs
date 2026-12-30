@@ -49,6 +49,12 @@ impl AppPaths {
             exe_dir
         };
 
+        let feedback_dir = if root.join("training").exists() {
+            root.join("training").join("feedback")
+        } else {
+            data_dir.join("feedback")
+        };
+
         Self {
             database_path: data_dir.join("tasbeehplus.db"),
             logs_dir,
@@ -97,7 +103,7 @@ impl AppPaths {
                 .join("models")
                 .join("whisper")
                 .join("whisper-tokens.txt"),
-            feedback_dir: root.join("training").join("feedback"),
+            feedback_dir,
             sherpa_lib_dir,
             project_root: root,
         }
@@ -126,9 +132,44 @@ impl AppPaths {
     }
 }
 
-/// The setup file puts its uninstaller beside the app. A copy run from the project folder has none.
+/// Returns true when the app is running inside a Windows MSIX / Microsoft Store package.
+pub fn is_msix_package() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        type GetCurrentPackageFullNameFn = unsafe extern "system" fn(*mut u32, *mut u16) -> i32;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetModuleHandleA(module_name: *const u8) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, proc_name: *const u8) -> *mut c_void;
+        }
+        unsafe {
+            let kernel = GetModuleHandleA(b"kernel32.dll\0".as_ptr());
+            if kernel.is_null() {
+                return false;
+            }
+            let proc = GetProcAddress(kernel, b"GetCurrentPackageFullName\0".as_ptr());
+            if proc.is_null() {
+                return false;
+            }
+            let get_pkg: GetCurrentPackageFullNameFn = std::mem::transmute(proc);
+            let mut len: u32 = 0;
+            let rc = get_pkg(&mut len, std::ptr::null_mut());
+            // ERROR_SUCCESS (0) or ERROR_INSUFFICIENT_BUFFER (122) => packaged MSIX app.
+            // APPMODEL_ERROR_NO_PACKAGE (15700) => normal unpacked / NSIS process.
+            rc == 0 || rc == 122
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// The setup file puts its uninstaller beside the app. A Store MSIX or dev copy has none.
 pub fn is_installed_copy() -> bool {
-    std::env::current_exe().is_ok_and(|exe| exe.with_file_name("uninstall.exe").exists())
+    !is_msix_package()
+        && std::env::current_exe().is_ok_and(|exe| exe.with_file_name("uninstall.exe").exists())
 }
 
 fn resolve_data_dir(root: &Path) -> PathBuf {
@@ -143,6 +184,7 @@ fn resolve_data_dir(root: &Path) -> PathBuf {
 }
 
 fn find_project_root() -> PathBuf {
+    #[cfg(debug_assertions)]
     if let Ok(env_root) = std::env::var("TASBEEHPLUS_ROOT") {
         let candidate = PathBuf::from(env_root);
         if candidate.join("models").exists() {

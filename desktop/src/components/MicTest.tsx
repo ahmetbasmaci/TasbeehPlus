@@ -7,13 +7,12 @@ import { isLive, ListenButton, LiveLevel } from './ListenControl';
 import { Button, Dialog } from './ui';
 
 const text = APP_STRINGS.micTest;
-const QUIET_PEAK = 0.12;
 
-function verdict(counted: number, rejected: number, peak: number): string {
+export function micTestVerdict(counted: number, rejected: number, peak: number): string {
   if (counted > UI_LIMITS.MIC_TEST_REPEATS) return text.more;
   if (counted === UI_LIMITS.MIC_TEST_REPEATS) return text.perfect;
-  if (rejected > 0) return text.rejected;
-  return peak < QUIET_PEAK ? text.quiet : text.fewer;
+  if (rejected >= 2 && counted < 8) return text.rejected;
+  return peak < UI_LIMITS.MIC_TEST_QUIET_PEAK ? text.quiet : text.fewer;
 }
 
 /** Say a dhikr ten times and see how many arrive, with one piece of advice at the end. */
@@ -21,22 +20,20 @@ export function MicTest({ onClose }: { onClose: () => void }) {
   const live = useTasbeehStore((s) => isLive(s.status));
   const level = useTasbeehStore((s) => s.audioLevel);
   const feed = useTasbeehStore((s) => s.liveFeed);
-  // Everything newer than this event belongs to the test.
-  const [before, setBefore] = useState(() => feed[0]);
+  const [beforeKey, setBeforeKey] = useState(() => feed[0]?.clipId ?? -1);
   const [finished, setFinished] = useState<string | null>(null);
   const peak = useRef(0);
   useEffect(() => {
     peak.current = Math.max(peak.current, level);
   }, [level]);
 
-  const start = before ? feed.indexOf(before) : -1;
-  const events = start < 0 ? feed : feed.slice(0, start);
+  const events = feed.filter((ev) => (ev.clipId ?? -1) > beforeKey);
   const counted = events.reduce((sum, ev) => sum + ev.hits.reduce((n, h) => n + h.count, 0), 0);
   const rejected = events.filter((ev) => !ev.speakerAccepted).length;
 
   const restart = () => {
     peak.current = 0;
-    setBefore(feed[0]);
+    setBeforeKey(feed[0]?.clipId ?? -1);
     setFinished(null);
   };
 
@@ -60,7 +57,7 @@ export function MicTest({ onClose }: { onClose: () => void }) {
             {text.again}
           </Button>
         ) : (
-          <Button variant="primary" onClick={() => setFinished(verdict(counted, rejected, peak.current))}>
+          <Button variant="primary" onClick={() => setFinished(micTestVerdict(counted, rejected, peak.current))}>
             {text.finish}
           </Button>
         )}

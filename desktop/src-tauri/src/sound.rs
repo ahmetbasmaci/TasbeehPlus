@@ -8,6 +8,7 @@ pub enum SoundEffect {
     Reminder,
     WirdComplete,
     AllWirdsComplete,
+    StepComplete,
     MicOn,
     MicOff,
 }
@@ -35,6 +36,10 @@ fn wav_bytes(effect: SoundEffect) -> &'static [u8] {
             BUF.get_or_init(|| build_effect_wav(effect))
         }
         SoundEffect::AllWirdsComplete => {
+            static BUF: OnceLock<Vec<u8>> = OnceLock::new();
+            BUF.get_or_init(|| build_effect_wav(effect))
+        }
+        SoundEffect::StepComplete => {
             static BUF: OnceLock<Vec<u8>> = OnceLock::new();
             BUF.get_or_init(|| build_effect_wav(effect))
         }
@@ -78,6 +83,13 @@ fn build_effect_wav(effect: SoundEffect) -> Vec<u8> {
                 Tone { start_ms: 0.0, duration_ms: 380.0, freq_hz: 523.25, amplitude: 0.21, attack_ms: 10.0, decay_rate: 3.6, harmonic_2: 0.10 },
                 Tone { start_ms: 110.0, duration_ms: 420.0, freq_hz: 659.25, amplitude: 0.20, attack_ms: 10.0, decay_rate: 3.4, harmonic_2: 0.09 },
                 Tone { start_ms: 220.0, duration_ms: 500.0, freq_hz: 783.99, amplitude: 0.22, attack_ms: 10.0, decay_rate: 3.1, harmonic_2: 0.08 },
+            ],
+        ),
+        SoundEffect::StepComplete => (
+            260.0,
+            &[
+                Tone { start_ms: 0.0, duration_ms: 110.0, freq_hz: 659.25, amplitude: 0.18, attack_ms: 6.0, decay_rate: 5.0, harmonic_2: 0.08 },
+                Tone { start_ms: 85.0, duration_ms: 165.0, freq_hz: 880.0, amplitude: 0.20, attack_ms: 6.0, decay_rate: 4.5, harmonic_2: 0.08 },
             ],
         ),
         SoundEffect::AllWirdsComplete => (
@@ -202,6 +214,7 @@ mod tests {
             SoundEffect::Reminder,
             SoundEffect::WirdComplete,
             SoundEffect::AllWirdsComplete,
+            SoundEffect::StepComplete,
             SoundEffect::MicOn,
             SoundEffect::MicOff,
         ] {

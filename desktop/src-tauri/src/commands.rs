@@ -4,13 +4,16 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio::pipeline::AudioPipeline;
+use crate::domain::queues::{ActiveQueueSession, QueueTemplate};
 use crate::domain::{
     AppSettings, AudioDeviceInfo, CelebrationPayload, DashboardSnapshot, FeedbackReportResult,
-    HabitsReport, HudSettings, PipelineStatus, ReminderPayload, StatsReport, UndoResult,
+    FeedbackStorageInfo, HabitsReport, HudSettings, PipelineStatus, ReminderPayload, StatsReport,
+    SyncBundle, UndoResult,
 };
 use crate::hotkey::HotkeyManager;
 use crate::storage::db::Database;
 use crate::updates::{UpdateState, Updates};
+use crate::OverlayItem;
 
 static REMINDER_PREVIEW_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -21,16 +24,22 @@ pub struct AppState {
     pub updates: Arc<Updates>,
 }
 
-fn emit_snapshot_and_sync_hud(app: &AppHandle, db: &Database, snapshot: &DashboardSnapshot) {
+fn enrich_snapshot(state: &AppState, mut snapshot: DashboardSnapshot) -> DashboardSnapshot {
+    snapshot.active_queue = state.pipeline.active_queue();
+    snapshot
+}
+
+fn emit_snapshot_and_sync_hud(app: &AppHandle, state: &AppState, snapshot: &DashboardSnapshot) {
     let _ = app.emit("tasbeeh://snapshot-updated", snapshot);
-    if let Ok(settings) = db.get_settings() {
+    if let Ok(settings) = state.db.get_settings() {
         crate::sync_hud_window(app, &settings.hud, snapshot.wirds.len());
     }
 }
 
 #[tauri::command]
 pub fn get_dashboard_snapshot(state: State<'_, AppState>) -> Result<DashboardSnapshot, String> {
-    state.db.get_dashboard_snapshot().map_err(|e| e.to_string())
+    let snap = state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
+    Ok(enrich_snapshot(&state, snap))
 }
 
 #[tauri::command]
@@ -45,10 +54,11 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 
 #[tauri::command]
 pub fn save_settings(
-    settings: AppSettings,
+    mut settings: AppSettings,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PipelineStatus, String> {
+    settings.sanitize();
     let prev = state.db.get_settings().unwrap_or_default();
     if prev.launch_on_startup != settings.launch_on_startup {
         crate::autostart::sync(settings.launch_on_startup)?;
@@ -66,6 +76,9 @@ pub fn save_settings(
         .map(|w| w.len())
         .unwrap_or(0);
     crate::sync_hud_window(&app, &hud_clone, wird_count);
+    if let Some(main_win) = app.get_webview_window("main") {
+        crate::vibrancy::apply_main_window_chrome(&main_win, settings_clone.theme != "light");
+    }
     let _ = app.emit("tasbeeh://settings-updated", &settings_clone);
     Ok(st)
 }
@@ -76,7 +89,7 @@ pub fn update_hud_settings(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AppSettings, String> {
-    hud.opacity = hud.opacity.clamp(0.25, 1.0);
+    hud.clamp_opacity();
     let mut settings = state.db.get_settings().map_err(|e| e.to_string())?;
     state.hotkeys.apply(&settings.hud, &hud)?;
     settings.hud = hud.clone();
@@ -146,8 +159,13 @@ pub fn flip_hud_side(app: AppHandle, state: State<'_, AppState>) -> Result<AppSe
         "bottom-right" => settings.hud.position = "bottom-left".to_string(),
         _ => {
             if let Some(win) = app.get_webview_window("hud") {
-                if let (Ok(pos), Ok(size), Ok(Some(mon))) =
-                    (win.outer_position(), win.outer_size(), win.primary_monitor())
+                let monitor = win
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .or_else(|| win.primary_monitor().ok().flatten());
+                if let (Ok(pos), Ok(size), Some(mon)) =
+                    (win.outer_position(), win.outer_size(), monitor)
                 {
                     let scale = mon.scale_factor();
                     let area = mon.work_area();
@@ -164,6 +182,7 @@ pub fn flip_hud_side(app: AppHandle, state: State<'_, AppState>) -> Result<AppSe
                         work_left + margin
                     };
                     settings.hud.position = "custom".to_string();
+                    settings.hud.monitor_name = mon.name().cloned();
                     settings.hud.custom_x = Some(next_x);
                     settings.hud.custom_y = Some(cur_y);
                 } else {
@@ -213,6 +232,28 @@ pub fn lock_hud_current_position(
 }
 
 #[tauri::command]
+pub fn unlock_hud_position(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    let mut settings = state.db.get_settings().map_err(|e| e.to_string())?;
+    settings.hud.click_through = false;
+    state
+        .db
+        .save_settings(&settings)
+        .map_err(|e| e.to_string())?;
+    state.pipeline.set_hud_settings(settings.hud.clone());
+    let wird_count = state
+        .db
+        .get_active_wird_dhikrs()
+        .map(|w| w.len())
+        .unwrap_or(0);
+    crate::sync_hud_window(&app, &settings.hud, wird_count);
+    let _ = app.emit("tasbeeh://settings-updated", &settings);
+    Ok(settings)
+}
+
+#[tauri::command]
 pub fn list_microphones(state: State<'_, AppState>) -> Vec<AudioDeviceInfo> {
     state.pipeline.list_microphones()
 }
@@ -220,9 +261,8 @@ pub fn list_microphones(state: State<'_, AppState>) -> Vec<AudioDeviceInfo> {
 #[tauri::command]
 pub fn start_listening(app: AppHandle, state: State<'_, AppState>) -> Result<PipelineStatus, String> {
     let prev = state.pipeline.status();
-    let was_live = prev.is_listening && !prev.is_paused;
     let st = state.pipeline.start_listening().map_err(|e| e.to_string())?;
-    if !was_live && st.is_listening && !st.is_paused {
+    if !prev.is_listening && st.is_listening {
         crate::play_sound_if_enabled(&app, crate::sound::SoundEffect::MicOn);
     }
     Ok(st)
@@ -231,9 +271,8 @@ pub fn start_listening(app: AppHandle, state: State<'_, AppState>) -> Result<Pip
 #[tauri::command]
 pub fn pause_listening(app: AppHandle, state: State<'_, AppState>) -> PipelineStatus {
     let prev = state.pipeline.status();
-    let was_live = prev.is_listening && !prev.is_paused;
-    let st = state.pipeline.pause_listening();
-    if was_live && st.is_paused {
+    let st = state.pipeline.stop_listening();
+    if prev.is_listening {
         crate::play_sound_if_enabled(&app, crate::sound::SoundEffect::MicOff);
     }
     st
@@ -242,9 +281,8 @@ pub fn pause_listening(app: AppHandle, state: State<'_, AppState>) -> PipelineSt
 #[tauri::command]
 pub fn resume_listening(app: AppHandle, state: State<'_, AppState>) -> PipelineStatus {
     let prev = state.pipeline.status();
-    let was_live = prev.is_listening && !prev.is_paused;
     let st = state.pipeline.resume_listening();
-    if !was_live && st.is_listening && !st.is_paused {
+    if !prev.is_listening && st.is_listening {
         crate::play_sound_if_enabled(&app, crate::sound::SoundEffect::MicOn);
     }
     st
@@ -253,12 +291,25 @@ pub fn resume_listening(app: AppHandle, state: State<'_, AppState>) -> PipelineS
 #[tauri::command]
 pub fn stop_listening(app: AppHandle, state: State<'_, AppState>) -> PipelineStatus {
     let prev = state.pipeline.status();
-    let was_live = prev.is_listening && !prev.is_paused;
     let st = state.pipeline.stop_listening();
-    if was_live {
+    if prev.is_listening {
         crate::play_sound_if_enabled(&app, crate::sound::SoundEffect::MicOff);
     }
     st
+}
+
+#[tauri::command]
+pub fn snooze_listening(minutes: u32, app: AppHandle, state: State<'_, AppState>) -> PipelineStatus {
+    let st = state.pipeline.snooze_listening(minutes);
+    crate::play_sound_if_enabled(&app, crate::sound::SoundEffect::MicOff);
+    st
+}
+
+#[tauri::command]
+pub fn cancel_snooze(app: AppHandle, state: State<'_, AppState>) -> Result<PipelineStatus, String> {
+    let st = state.pipeline.cancel_snooze().map_err(|e| e.to_string())?;
+    crate::play_sound_if_enabled(&app, crate::sound::SoundEffect::MicOn);
+    Ok(st)
 }
 
 #[tauri::command]
@@ -274,7 +325,25 @@ pub fn increment_dhikr_manual(
     {
         crate::show_celebration_overlay(&app, &cel);
     }
-    let snap = state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
+    let (step_done, queue_done, next_q) = state.pipeline.advance_queue_hit(dhikr_id, 1);
+    if queue_done {
+        if let Some(q) = next_q {
+            crate::show_celebration_overlay(
+                &app,
+                &CelebrationPayload {
+                    dhikr_name: q.title,
+                    daily_target: q.steps.iter().map(|s| s.target).sum(),
+                    all_wirds_completed: false,
+                },
+            );
+        }
+    } else if step_done {
+        crate::play_sound_if_enabled(&app, crate::sound::SoundEffect::StepComplete);
+    }
+    let snap = enrich_snapshot(
+        &state,
+        state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?,
+    );
     let _ = app.emit("tasbeeh://snapshot-updated", &snap);
     Ok(snap)
 }
@@ -288,13 +357,35 @@ pub fn create_wird_goal(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<DashboardSnapshot, String> {
+    let clamped_target = daily_target.clamp(1, 100_000);
     state
         .db
-        .create_wird_goal(&phrase, daily_target, target_days, celebration_enabled)
+        .create_wird_goal(&phrase, clamped_target, target_days.max(0), celebration_enabled)
         .map_err(|e| e.to_string())?;
     state.pipeline.refresh_dhikrs();
-    let snap = state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
-    emit_snapshot_and_sync_hud(&app, &state.db, &snap);
+    let snap = enrich_snapshot(
+        &state,
+        state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?,
+    );
+    emit_snapshot_and_sync_hud(&app, &state, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn renew_wird_goal(
+    goal_id: i64,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DashboardSnapshot, String> {
+    state
+        .db
+        .renew_wird_goal(goal_id)
+        .map_err(|e| e.to_string())?;
+    let snap = enrich_snapshot(
+        &state,
+        state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?,
+    );
+    emit_snapshot_and_sync_hud(&app, &state, &snap);
     Ok(snap)
 }
 
@@ -309,8 +400,11 @@ pub fn delete_wird_goal(
         .delete_wird_goal(goal_id)
         .map_err(|e| e.to_string())?;
     state.pipeline.refresh_dhikrs();
-    let snap = state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
-    emit_snapshot_and_sync_hud(&app, &state.db, &snap);
+    let snap = enrich_snapshot(
+        &state,
+        state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?,
+    );
+    emit_snapshot_and_sync_hud(&app, &state, &snap);
     Ok(snap)
 }
 
@@ -389,10 +483,13 @@ pub fn preview_celebration_overlay(
 }
 
 #[tauri::command]
+pub fn get_pending_overlay() -> Option<OverlayItem> {
+    crate::pending_overlay_item()
+}
+
+#[tauri::command]
 pub fn hide_overlay(app: AppHandle) {
-    if let Some(win) = app.get_webview_window("overlay") {
-        let _ = win.hide();
-    }
+    crate::dismiss_current_overlay(&app);
 }
 
 #[tauri::command]
@@ -401,10 +498,11 @@ pub fn report_false_positive(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<FeedbackReportResult, String> {
-    let res = state
+    let mut res = state
         .pipeline
         .report_false_positive(clip_id)
         .map_err(|e| e.to_string())?;
+    res.snapshot = enrich_snapshot(&state, res.snapshot);
     let _ = app.emit("tasbeeh://snapshot-updated", &res.snapshot);
     Ok(res)
 }
@@ -416,12 +514,23 @@ pub fn report_missed_dhikr(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<FeedbackReportResult, String> {
-    let res = state
+    let mut res = state
         .pipeline
         .report_missed_dhikr(clip_id, dhikr_id, &app)
         .map_err(|e| e.to_string())?;
+    res.snapshot = enrich_snapshot(&state, res.snapshot);
     let _ = app.emit("tasbeeh://snapshot-updated", &res.snapshot);
     Ok(res)
+}
+
+#[tauri::command]
+pub fn get_feedback_storage_info(state: State<'_, AppState>) -> FeedbackStorageInfo {
+    state.pipeline.feedback_storage_info()
+}
+
+#[tauri::command]
+pub fn clear_feedback_clips(state: State<'_, AppState>) -> Result<FeedbackStorageInfo, String> {
+    state.pipeline.clear_feedback_clips().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -439,7 +548,6 @@ pub fn check_for_updates(app: AppHandle, state: State<'_, AppState>) -> UpdateSt
     state.updates.check_now(app)
 }
 
-/// Async, so the window stays alive while the file is read and checked.
 #[tauri::command]
 pub async fn install_update(state: State<'_, AppState>) -> Result<(), String> {
     state.updates.install().map_err(|e| e.to_string())
@@ -477,22 +585,159 @@ pub async fn import_backup(
         return Ok(None);
     };
 
+    // Stop listening before replacing the live DB so no concurrent insert uses stale dhikr IDs.
+    let was_listening = state.pipeline.is_listening();
+    if was_listening {
+        state.pipeline.stop_listening();
+    }
+
     let restore_db = db.clone();
-    tauri::async_runtime::spawn_blocking(move || restore_db.import_backup(&src))
+    let import_res = tauri::async_runtime::spawn_blocking(move || restore_db.import_backup(&src))
         .await
-        .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
 
-    let next_settings = db.get_settings().map_err(|e| e.to_string())?;
+    if let Err(err) = import_res {
+        if was_listening {
+            let _ = state.pipeline.start_listening();
+        }
+        return Err(err.to_string());
+    }
+
+    let mut next_settings = db.get_settings().map_err(|e| e.to_string())?;
+    next_settings.sanitize();
+    crate::hotkey::sanitize_shortcuts(&mut next_settings.hud);
     let _ = crate::autostart::sync(next_settings.launch_on_startup);
     let _ = state.hotkeys.apply(&prev_settings.hud, &next_settings.hud);
     state.pipeline.reload_from_db();
+    if was_listening {
+        let _ = state.pipeline.start_listening();
+    }
 
-    let snap = db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
+    let snap = enrich_snapshot(
+        &state,
+        db.get_dashboard_snapshot().map_err(|e| e.to_string())?,
+    );
     crate::sync_hud_window(&app, &next_settings.hud, snap.wirds.len());
+    if let Some(main_win) = app.get_webview_window("main") {
+        crate::vibrancy::apply_main_window_chrome(&main_win, next_settings.theme != "light");
+    }
     let _ = app.emit("tasbeeh://settings-updated", &next_settings);
     let _ = app.emit("tasbeeh://snapshot-updated", &snap);
     Ok(Some(snap))
+}
+
+#[tauri::command]
+pub async fn export_sync_bundle(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let db = state.db.clone();
+    let default_name = format!(
+        "TasbeehPlus-sync-{}.json",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(dest) = crate::file_dialog::pick_save_json_path(&default_name) else {
+            return Ok(None);
+        };
+        let bundle = db.export_sync_bundle().map_err(|e| e.to_string())?;
+        let json = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+        std::fs::write(&dest, json).map_err(|e| e.to_string())?;
+        Ok(Some(dest.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn import_sync_bundle(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<usize>, String> {
+    let db = state.db.clone();
+    let selected = tauri::async_runtime::spawn_blocking(crate::file_dialog::pick_open_json_path)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(src) = selected else {
+        return Ok(None);
+    };
+    let merged = tauri::async_runtime::spawn_blocking(move || {
+        let raw = std::fs::read_to_string(&src).map_err(|e| e.to_string())?;
+        let bundle: SyncBundle = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        db.import_sync_bundle(&bundle).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let snap = enrich_snapshot(
+        &state,
+        state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?,
+    );
+    emit_snapshot_and_sync_hud(&app, &state, &snap);
+    Ok(Some(merged))
+}
+
+#[tauri::command]
+pub async fn save_png_card(bytes: Vec<u8>) -> Result<Option<String>, String> {
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err("حجم الصورة كبير جداً.".to_string());
+    }
+    let default_name = format!("TasbeehPlus-impact-{}.png", chrono::Local::now().format("%Y-%m-%d"));
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(dest) = crate::file_dialog::pick_save_png_path(&default_name) else {
+            return Ok(None);
+        };
+        std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+        Ok(Some(dest.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn list_queue_templates(state: State<'_, AppState>) -> Vec<QueueTemplate> {
+    state.db.list_queue_templates()
+}
+
+#[tauri::command]
+pub fn start_queue(
+    queue_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<ActiveQueueSession>, String> {
+    let tpl = state
+        .db
+        .list_queue_templates()
+        .into_iter()
+        .find(|q| q.id == queue_id)
+        .ok_or_else(|| "سلسلة الأذكار غير موجودة.".to_string())?;
+    let session = state.db.build_queue_session(&tpl).map_err(|e| e.to_string())?;
+    state.pipeline.set_active_queue(Some(session.clone()));
+    let snap = enrich_snapshot(
+        &state,
+        state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?,
+    );
+    let _ = app.emit("tasbeeh://snapshot-updated", &snap);
+    Ok(Some(session))
+}
+
+#[tauri::command]
+pub fn skip_queue_step(app: AppHandle, state: State<'_, AppState>) -> Result<Option<ActiveQueueSession>, String> {
+    let next = state.pipeline.skip_queue_step();
+    let snap = enrich_snapshot(
+        &state,
+        state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?,
+    );
+    let _ = app.emit("tasbeeh://snapshot-updated", &snap);
+    Ok(next)
+}
+
+#[tauri::command]
+pub fn stop_queue(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.pipeline.set_active_queue(None);
+    let snap = enrich_snapshot(
+        &state,
+        state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?,
+    );
+    let _ = app.emit("tasbeeh://snapshot-updated", &snap);
+    Ok(())
 }
 
 #[tauri::command]
@@ -505,8 +750,11 @@ pub fn restore_default_wirds(
         .restore_default_wirds()
         .map_err(|e| e.to_string())?;
     state.pipeline.refresh_dhikrs();
-    let snap = state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
-    emit_snapshot_and_sync_hud(&app, &state.db, &snap);
+    let snap = enrich_snapshot(
+        &state,
+        state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?,
+    );
+    emit_snapshot_and_sync_hud(&app, &state, &snap);
     Ok(snap)
 }
 
@@ -538,14 +786,18 @@ pub fn restore_wird_goal(
 ) -> Result<DashboardSnapshot, String> {
     state.db.restore_wird_goal(goal_id).map_err(|e| e.to_string())?;
     state.pipeline.refresh_dhikrs();
-    let snap = state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?;
-    emit_snapshot_and_sync_hud(&app, &state.db, &snap);
+    let snap = enrich_snapshot(
+        &state,
+        state.db.get_dashboard_snapshot().map_err(|e| e.to_string())?,
+    );
+    emit_snapshot_and_sync_hud(&app, &state, &snap);
     Ok(snap)
 }
 
 #[tauri::command]
 pub fn undo_last_count(dhikr_id: Option<i64>, app: AppHandle, state: State<'_, AppState>) -> Result<UndoResult, String> {
-    let undone = state.db.undo_last_count(dhikr_id).map_err(|e| e.to_string())?;
+    let mut undone = state.db.undo_last_count(dhikr_id).map_err(|e| e.to_string())?;
+    undone.snapshot = enrich_snapshot(&state, undone.snapshot);
     let _ = app.emit("tasbeeh://snapshot-updated", &undone.snapshot);
     Ok(undone)
 }

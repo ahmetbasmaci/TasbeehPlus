@@ -4,7 +4,7 @@ import { cx } from './cx';
 export const percentOf = (value: number, target: number) =>
   Math.min(100, Math.round((value / Math.max(1, target)) * 100));
 
-/** How far along a goal is: red at the start, through orange, to yellow near the end, green only when done. */
+/** Warm spiritual progression: sand/amber at start -> gold -> olive-gold -> emerald when done. */
 function goalColor(value: number, target: number): string {
   if (value >= target) return 'var(--done-fill)';
   const percent = (value / Math.max(1, target)) * 100;
@@ -18,12 +18,13 @@ interface ProgressBarProps {
   target: number;
   label: string;
   thin?: boolean;
-  /** A measure that is not a goal (a share, a recording) stays grey. */
+  /** A measure that is not a goal (a share, a recording) stays neutral. */
   plain?: boolean;
 }
 
 export function ProgressBar({ value, target, label, thin = false, plain = false }: ProgressBarProps) {
   const percent = percentOf(value, target);
+  const valueText = `${value} / ${target} (${percent}%)`;
   return (
     <div
       role="progressbar"
@@ -31,6 +32,7 @@ export function ProgressBar({ value, target, label, thin = false, plain = false 
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={percent}
+      aria-valuetext={valueText}
       className={cx('w-full overflow-hidden rounded-pill bg-bead', thin ? 'h-1' : 'h-1.5')}
     >
       <div
@@ -84,7 +86,7 @@ export function BeadRing({ value, target, level, live, children }: BeadRingProps
   const progress = Math.min(1, value / Math.max(1, target)) * BEADS;
   const filled = Math.floor(progress);
   return (
-    <div className="relative aspect-square w-full max-w-90">
+    <div className="relative aspect-square w-full max-w-88">
       <svg viewBox={`0 0 ${VIEW} ${VIEW}`} className="size-full" style={{ color: goalColor(value, target) }} aria-hidden>
         <circle cx={VIEW / 2} cy={VIEW / 2} r={RADIUS} className="fill-none stroke-line" strokeWidth={1.5} />
         <circle
@@ -96,7 +98,6 @@ export function BeadRing({ value, target, level, live, children }: BeadRingProps
           opacity={live ? 0.55 : 0}
         />
         {Array.from({ length: BEADS }, (_, i) => {
-          // From the top, in the reading direction.
           const angle = -Math.PI / 2 - (i / BEADS) * Math.PI * 2;
           const isNext = !complete && i === filled;
           return (

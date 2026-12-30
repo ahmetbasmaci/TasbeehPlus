@@ -1,29 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CelebrationCard, ReminderCard } from '../components/WirdCards';
 import { TAURI_EVENTS } from '../constants/config';
-import { tauriBridge } from '../services/tauriBridge';
+import { subscribeEvents, tauriBridge } from '../services/tauriBridge';
 import { useTransparentWindow } from '../services/useTransparentWindow';
-import type { CelebrationPayload, ReminderPayload } from '../types/models';
+import type { OverlayItem } from '../types/models';
 
-type Shown =
-  | { kind: 'reminder'; id: number; data: ReminderPayload }
-  | { kind: 'celebration'; id: number; data: CelebrationPayload };
-
-/** Desktop pop-up window; works while the main window is closed. */
+/** Desktop pop-up window; pulls pending item on mount to prevent any race with WebView2 creation. */
 export function OverlayPage() {
-  const [shown, setShown] = useState<Shown | null>(null);
+  const [shown, setShown] = useState<OverlayItem | null>(null);
   useTransparentWindow();
 
   useEffect(() => {
-    const subs = Promise.all([
-      tauriBridge.onEvent<ReminderPayload>(TAURI_EVENTS.OVERLAY_REMINDER, (data) =>
-        setShown({ kind: 'reminder', id: Date.now(), data }),
-      ),
-      tauriBridge.onEvent<CelebrationPayload>(TAURI_EVENTS.OVERLAY_CELEBRATION, (data) =>
-        setShown({ kind: 'celebration', id: Date.now(), data }),
-      ),
+    void tauriBridge.getPendingOverlay().then((item) => {
+      if (item) setShown(item);
+    });
+    return subscribeEvents([
+      () => tauriBridge.onEvent<OverlayItem>(TAURI_EVENTS.OVERLAY_ITEM, setShown),
     ]);
-    return () => void subs.then((fns) => fns.forEach((off) => off()));
   }, []);
 
   const close = useCallback(() => {
